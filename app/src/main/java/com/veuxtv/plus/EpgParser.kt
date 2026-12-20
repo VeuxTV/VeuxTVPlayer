@@ -1,4 +1,4 @@
-package com.veuxtv.plus
+package com.veux.player
 
 import android.util.Xml
 import kotlinx.coroutines.Dispatchers
@@ -18,7 +18,7 @@ object EpgParser {
         SimpleDateFormat("yyyyMMddHHmmss", Locale.US)
     )
 
-    suspend fun loadEpg(epgUrl: String): Map<String, List<EpgProgram>> = withContext(Dispatchers.IO) {
+    suspend fun loadEpg(epgUrl: String): Result>> = withContext(Dispatchers.IO) {
         try {
             val conn = (URL(epgUrl).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 15000
@@ -64,8 +64,8 @@ object EpgParser {
                     XmlPullParser.TEXT -> {
                         if (inProgramme) {
                             when (currentTag) {
-                                "title" -> currentTitle += parser.text.orEmpty()
-                                "desc" -> currentDesc += parser.text.orEmpty()
+                                "title" -> currentTitle += parser.text
+                                "desc" -> currentDesc += parser.text
                             }
                         }
                     }
@@ -91,9 +91,9 @@ object EpgParser {
             }
 
             map.values.forEach { list -> list.sortBy { it.startMillis } }
-            map
-        } catch (_: Exception) {
-            emptyMap()
+            Result.success(map)
+        } catch (e: Exception) {
+            Result.failure(e)
         }
     }
 
