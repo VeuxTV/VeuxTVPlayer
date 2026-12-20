@@ -384,7 +384,7 @@ class MainActivity : AppCompatActivity() {
         tvStatus.text = "Обновление EPG..."
         lifecycleScope.launch {
             try {
-                val loadedMap = EpgParser.loadEpg(url)
+               val loadedMap = EpgParser.loadEpg(applicationContext, url)
                 epgMap = loadedMap
                 storage.setLastEpgUpdate(System.currentTimeMillis())
                 adapter.notifyDataSetChanged()
