@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:id="@+id/action_refresh_playlist" android:title="Обновить плейлист" />
+    <item android:id="@+id/action_playlists" android:title="Плейлисты" />
+    <item android:id="@+id/action_epg" android:title="EPG (Обновить / Ссылка)" />
+    <item android:id="@+id/action_toggle_clock" android:title="Показывать время" />
+    <item android:id="@+id/action_timezone" android:title="Часовой пояс" />
+    <item android:id="@+id/action_about" android:title="О приложении / Обновления" />
+</menu>
