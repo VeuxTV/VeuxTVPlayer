@@ -10,8 +10,8 @@ class AppStorage(context: Context) {
     private val prefs = context.getSharedPreferences("veuxplayer_prefs", Context.MODE_PRIVATE)
 
     companion object {
-        // СЮДА ПОДСТАВЬ СВОЮ ССЫЛКУ НА EPG (xmltv.xml или .xml.gz)
-        const val DEFAULT_EPG_URL = ""
+    
+        const val DEFAULT_EPG_URL = "https://epgx.net/epg.xml.gz"
     }
 
     fun getPlaylists(): List<PlaylistEntry> {
