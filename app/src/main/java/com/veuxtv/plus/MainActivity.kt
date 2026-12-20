@@ -137,12 +137,12 @@ private fun VeuxTvApp(
     var activePlaylistId by remember {
         mutableStateOf(storage.getActivePlaylistId() ?: playlists.firstOrNull()?.id)
     }
-    var channels by remember { mutableStateOf<List<TvChannel>>(emptyList()) }
+    var channels by remember { mutableStateOf(emptyList<TvChannel>()) }
     var currentIndex by remember { mutableIntStateOf(0) }
     var statusText by remember { mutableStateOf("Готово") }
 
     var epgUrl by remember { mutableStateOf(storage.getEpgUrl()) }
-    var epgMap by remember { mutableStateOf>>(emptyMap()) }
+    val epgMapState = remember { mutableStateOf(emptyMap<String, List<EpgProgram>>()) }
 
     var isPanelExpanded by remember { mutableStateOf(true) }
     var isFullscreen by remember { mutableStateOf(false) }
@@ -177,16 +177,18 @@ private fun VeuxTvApp(
     fun getCurrentProgram(ch: TvChannel): EpgProgram? {
         val now = System.currentTimeMillis()
         val key = (ch.tvgId ?: ch.name).lowercase()
-        val list = epgMap[key] ?: epgMap[ch.name.lowercase()] ?: return null
-        return list.firstOrNull { now in it.startMillis..it.endMillis }
+        val map = epgMapState.value
+        val list = map[key] ?: map[ch.name.lowercase()] ?: return null
+        return list.firstOrNull { prog -> now in prog.startMillis..prog.endMillis }
     }
 
     fun getWeekPrograms(ch: TvChannel): List<EpgProgram> {
         val now = System.currentTimeMillis()
         val weekLater = now + 7L * 24 * 60 * 60 * 1000
         val key = (ch.tvgId ?: ch.name).lowercase()
-        val list = epgMap[key] ?: epgMap[ch.name.lowercase()] ?: return emptyList()
-        return list.filter { it.endMillis >= now && it.startMillis <= weekLater }
+        val map = epgMapState.value
+        val list = map[key] ?: map[ch.name.lowercase()] ?: return emptyList()
+        return list.filter { prog -> prog.endMillis >= now && prog.startMillis <= weekLater }
     }
 
     fun playChannel(index: Int) {
@@ -224,7 +226,7 @@ private fun VeuxTvApp(
         statusText = "Загрузка EPG..."
         scope.launch {
             val loaded = EpgParser.loadEpg(epgUrl)
-            epgMap = loaded
+            epgMapState.value = loaded
             statusText = if (loaded.isNotEmpty()) {
                 "EPG загружен (${loaded.size} каналов)"
             } else {
