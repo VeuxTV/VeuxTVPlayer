@@ -1,6 +1,5 @@
 package com.veux.player
 
-import android.app.Activity
 import android.app.AlertDialog
 import android.content.Context
 import android.content.pm.ActivityInfo
@@ -11,7 +10,6 @@ import android.os.Handler
 import android.os.Looper
 import android.view.KeyEvent
 import android.view.View
-import android.view.ViewGroup
 import android.widget.*
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
@@ -48,6 +46,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var catalogContainer: View
     private lateinit var playerContainer: View
     private lateinit var playerView: PlayerView
+    private lateinit var tvChannelDrawer: View
+    private lateinit var rvTvDrawerChannels: RecyclerView
     private lateinit var topOverlay: View
     private lateinit var phoneSwitchOverlay: View
     private lateinit var tvPlayerError: TextView
@@ -58,7 +58,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvClock: TextView
     private lateinit var btnViewMode: Button
     private lateinit var recyclerChannels: RecyclerView
+
     private lateinit var adapter: ChannelAdapter
+    private lateinit var shelfAdapter: CategoryShelfAdapter
+    private lateinit var drawerAdapter: ChannelAdapter
 
     private var allChannels: List<TvChannel> = emptyList()
     private var displayedChannels: List<TvChannel> = emptyList()
@@ -67,6 +70,7 @@ class MainActivity : AppCompatActivity() {
     private var inCategoriesTab = false
     private var currentIndex = 0
     private var isFullscreenPlayer = false
+    private var isTvDrawerOpen = false
     private var epgMap: Map<String, List<EpgProgram>> = emptyMap()
 
     private val clockHandler = Handler(Looper.getMainLooper())
@@ -116,6 +120,8 @@ class MainActivity : AppCompatActivity() {
         catalogContainer = findViewById(R.id.catalogContainer)
         playerContainer = findViewById(R.id.playerContainer)
         playerView = findViewById(R.id.playerView)
+        tvChannelDrawer = findViewById(R.id.tvChannelDrawer)
+        rvTvDrawerChannels = findViewById(R.id.rvTvDrawerChannels)
         topOverlay = findViewById(R.id.topOverlay)
         phoneSwitchOverlay = findViewById(R.id.phoneSwitchOverlay)
         tvPlayerError = findViewById(R.id.tvPlayerError)
@@ -155,17 +161,63 @@ class MainActivity : AppCompatActivity() {
             onLongClick = { channel -> showChannelDialog(channel) },
             epgProvider = { ch -> getCurrentProgram(ch)?.title ?: "" }
         )
+
+        shelfAdapter = CategoryShelfAdapter(
+            onOpenCategoryList = { categoryName ->
+                inCategoriesTab = true
+                selectedCategory = categoryName
+                applyChannelFilter()
+            },
+            onChannelClick = { channel ->
+                val realIdx = allChannels.indexOf(channel).takeIf { it >= 0 } ?: 0
+                openChannelFullscreen(realIdx)
+            },
+            onChannelLongClick = { channel -> showChannelDialog(channel) },
+            epgProvider = { ch -> getCurrentProgram(ch) },
+            channelNumberProvider = { ch ->
+                val idx = allChannels.indexOf(ch)
+                if (idx >= 0) idx + 1 else 1
+            }
+        )
+
+        drawerAdapter = ChannelAdapter(
+            onClick = { _, channel ->
+                val realIdx = allChannels.indexOf(channel).takeIf { it >= 0 } ?: 0
+                closeTvDrawer()
+                playChannel(realIdx, 0)
+            },
+            onLongClick = { channel -> showChannelDialog(channel) },
+            epgProvider = { ch -> getCurrentProgram(ch)?.title ?: "" }
+        )
+
+        rvTvDrawerChannels.layoutManager = LinearLayoutManager(this)
+        rvTvDrawerChannels.adapter = drawerAdapter
+
         recyclerChannels.adapter = adapter
         applyLayoutManager()
     }
 
     private fun applyLayoutManager() {
+        if (inCategoriesTab && selectedCategory == null) {
+            recyclerChannels.layoutManager = LinearLayoutManager(this)
+            recyclerChannels.adapter = shelfAdapter
+            val shelves = categories.map { grp ->
+                CategoryShelf(
+                    title = grp,
+                    channels = allChannels.filter { it.group == grp }
+                )
+            }
+            shelfAdapter.submitShelves(shelves)
+            return
+        }
+
         val mode = storage.getViewMode()
         recyclerChannels.layoutManager = when (mode) {
             ViewMode.LIST -> LinearLayoutManager(this)
             ViewMode.TILE -> GridLayoutManager(this, 2)
             ViewMode.GRID -> GridLayoutManager(this, 3)
         }
+        recyclerChannels.adapter = adapter
         adapter.submitList(displayedChannels, mode)
     }
 
@@ -220,7 +272,13 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.btnNextChannel).setOnClickListener { switchChannel(1) }
 
         playerView.setOnClickListener {
-            if (topOverlay.visibility == View.VISIBLE) hidePlayerOverlays() else showPlayerOverlays()
+            if (isTvDrawerOpen) {
+                closeTvDrawer()
+            } else if (topOverlay.visibility == View.VISIBLE) {
+                hidePlayerOverlays()
+            } else {
+                showPlayerOverlays()
+            }
         }
     }
 
@@ -228,6 +286,7 @@ class MainActivity : AppCompatActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 when {
+                    isTvDrawerOpen -> closeTvDrawer()
                     isFullscreenPlayer -> exitFullscreenToList()
                     inCategoriesTab && selectedCategory != null -> {
                         selectedCategory = null
@@ -242,337 +301,4 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
-    private fun applyChannelFilter() {
-        if (inCategoriesTab) {
-            if (selectedCategory == null) {
-                displayedChannels = categories.map { grp ->
-                    val first = allChannels.firstOrNull { it.group == grp }
-                    TvChannel(name = grp, url = first?.url ?: "", group = grp, logo = first?.logo)
-                }
-            } else {
-                displayedChannels = allChannels.filter { it.group == selectedCategory }
-            }
-        } else {
-            displayedChannels = allChannels
-        }
-        applyLayoutManager()
-    }
-
-    private fun loadPlaylist() {
-        val list = storage.getPlaylists()
-        val active = list.firstOrNull { it.id == storage.getActivePlaylistId() } ?: list.firstOrNull()
-        if (active == null) {
-            tvStatus.text = "Добавьте плейлист в меню"
-            return
-        }
-        storage.setActivePlaylistId(active.id)
-        tvStatus.text = "Загрузка: ${active.name}..."
-        lifecycleScope.launch {
-            repository.loadPlaylist(active.url)
-                .onSuccess { loaded ->
-                    allChannels = loaded
-                    categories = loaded.map { it.group }.distinct()
-                    applyChannelFilter()
-                    tvStatus.text = "Каналов: ${loaded.size}"
-                }
-                .onFailure { e ->
-                    tvStatus.text = "Ошибка плейлиста: ${e.localizedMessage}"
-                }
-        }
-    }
-
-    private fun autoRefreshEpgIfNeeded() {
-        val url = storage.getEpgUrl()
-        if (url.isBlank()) return
-        val age = System.currentTimeMillis() - storage.getLastEpgUpdate()
-        if (epgMap.isEmpty() || age > 6 * 60 * 60 * 1000L) {
-            refreshEpg(url)
-        }
-    }
-
-    private fun refreshEpg(url: String) {
-        if (url.isBlank()) return
-        storage.setEpgUrl(url)
-        tvStatus.text = "Обновление EPG..."
-        lifecycleScope.launch {
-            EpgParser.loadEpg(url)
-                .onSuccess {
-                    epgMap = it
-                    storage.setLastEpgUpdate(System.currentTimeMillis())
-                    adapter.notifyDataSetChanged()
-                    tvStatus.text = "EPG обновлён (${it.size})"
-                }
-                .onFailure {
-                    tvStatus.text = "Ошибка EPG: ${it.localizedMessage}"
-                }
-        }
-    }
-
-    private fun openChannelFullscreen(index: Int) {
-        if (allChannels.isEmpty()) return
-        isFullscreenPlayer = true
-        catalogContainer.visibility = View.GONE
-        playerContainer.visibility = View.VISIBLE
-        setSystemBarsVisible(false)
-        applyPhoneLandscapeIfNeeded(true)
-        playChannel(index, 0)
-        autoRefreshEpgIfNeeded()
-    }
-
-    private fun exitFullscreenToList() {
-        isFullscreenPlayer = false
-        clockHandler.removeCallbacks(overlayHideRunnable)
-        player.stop()
-        playerContainer.visibility = View.GONE
-        catalogContainer.visibility = View.VISIBLE
-        setSystemBarsVisible(true)
-        applyPhoneLandscapeIfNeeded(false)
-    }
-
-    private fun switchChannel(delta: Int) {
-        if (allChannels.isEmpty()) return
-        playChannel(currentIndex + delta, delta)
-    }
-
-    private fun playChannel(index: Int, direction: Int) {
-        currentIndex = index.mod(allChannels.size)
-        val ch = allChannels[currentIndex]
-        tvPlayerError.visibility = View.GONE
-
-        if (direction != 0) {
-            playerView.translationX = direction * 180f
-            playerView.alpha = 0.25f
-            playerView.animate().translationX(0f).alpha(1f).setDuration(220).start()
-        }
-
-        tvOverlayTitle.text = "${currentIndex + 1}. ${ch.name}"
-        tvOverlayEpg.text = getCurrentProgram(ch)?.title ?: ch.group
-        if (!ch.logo.isNullOrBlank()) {
-            ivOverlayLogo.visibility = View.VISIBLE
-            ivOverlayLogo.load(ch.logo)
-        } else {
-            ivOverlayLogo.visibility = View.GONE
-        }
-
-        player.setMediaItem(MediaItem.fromUri(ch.url))
-        player.prepare()
-        player.play()
-        showPlayerOverlays()
-    }
-
-    private fun showPlayerOverlays() {
-        topOverlay.visibility = View.VISIBLE
-        if (!isTelevision(this)) phoneSwitchOverlay.visibility = View.VISIBLE
-        clockHandler.removeCallbacks(overlayHideRunnable)
-        clockHandler.postDelayed(overlayHideRunnable, 3500L)
-    }
-
-    private fun hidePlayerOverlays() {
-        topOverlay.visibility = View.GONE
-        phoneSwitchOverlay.visibility = View.GONE
-    }
-
-    private fun getCurrentProgram(ch: TvChannel): EpgProgram? {
-        val now = System.currentTimeMillis()
-        val keys = listOfNotNull(ch.tvgId, ch.tvgName, ch.name).map { it.lowercase() }
-        for (k in keys) {
-            val prog = epgMap[k]?.firstOrNull { now in it.startMillis..it.endMillis }
-            if (prog != null) return prog
-        }
-        return null
-    }
-
-    private fun getWeekPrograms(ch: TvChannel): List<EpgProgram> {
-        val now = System.currentTimeMillis()
-        val end = now + 7L * 24 * 60 * 60 * 1000
-        val keys = listOfNotNull(ch.tvgId, ch.tvgName, ch.name).map { it.lowercase() }
-        for (k in keys) {
-            val list = epgMap[k]
-            if (!list.isNullOrEmpty()) return list.filter { it.endMillis >= now && it.startMillis <= end }
-        }
-        return emptyList()
-    }
-
-    private fun showChannelDialog(channel: TvChannel) {
-        AlertDialog.Builder(this)
-            .setTitle(channel.name)
-            .setItems(arrayOf("Программа передач на неделю", "Свойства (FPS, разрешение)")) { _, which ->
-                if (which == 0) showWeekEpgDialog(channel) else showPropsDialog(channel)
-            }
-            .show()
-    }
-
-    private fun showWeekEpgDialog(channel: TvChannel) {
-        val fmt = SimpleDateFormat("EEE dd.MM HH:mm", Locale("ru")).apply {
-            timeZone = TimeZone.getTimeZone(storage.getTimeZoneId())
-        }
-        val list = getWeekPrograms(channel)
-        val text = if (list.isEmpty()) "Программа не найдена"
-        else list.joinToString("\n") { "${fmt.format(Date(it.startMillis))} — ${it.title}" }
-        AlertDialog.Builder(this)
-            .setTitle("EPG: ${channel.name}")
-            .setMessage(text)
-            .setPositiveButton("OK", null)
-            .show()
-    }
-
-    private fun showPropsDialog(channel: TvChannel) {
-        val vf = player.videoFormat
-        val res = if (vf != null && vf.width > 0) "${vf.width}x${vf.height}" else "Не определено"
-        val fps = if (vf != null && vf.frameRate > 0f) "${vf.frameRate} fps" else "Не указано"
-        AlertDialog.Builder(this)
-            .setTitle("Свойства")
-            .setMessage("Разрешение: $res\nFPS: $fps\nURL: ${channel.url}")
-            .setPositiveButton("OK", null)
-            .show()
-    }
-
-    private fun showPlaylistsDialog() {
-        val list = storage.getPlaylists().toMutableList()
-        val names = list.map { it.name }.toTypedArray()
-        AlertDialog.Builder(this)
-            .setTitle("Плейлисты")
-            .setItems(names) { _, which ->
-                storage.setActivePlaylistId(list[which].id)
-                loadPlaylist()
-            }
-            .setPositiveButton("Добавить") { _, _ -> showAddPlaylistDialog() }
-            .setNeutralButton("Удалить активный") { _, _ ->
-                val activeId = storage.getActivePlaylistId()
-                val updated = list.filterNot { it.id == activeId }
-                storage.savePlaylists(updated)
-                loadPlaylist()
-            }
-            .show()
-    }
-
-    private fun showAddPlaylistDialog() {
-        val container = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val etName = EditText(this).apply { hint = "Название" }
-        val etUrl = EditText(this).apply { hint = "Ссылка .m3u" }
-        container.addView(etName)
-        container.addView(etUrl)
-        AlertDialog.Builder(this)
-            .setTitle("Новый плейлист")
-            .setView(container)
-            .setPositiveButton("Сохранить") { _, _ ->
-                val url = etUrl.text.toString().trim()
-                if (url.isNotEmpty()) {
-                    val entry = PlaylistEntry(UUID.randomUUID().toString(), etName.text.toString().ifBlank { "Плейлист" }, url)
-                    val updated = storage.getPlaylists() + entry
-                    storage.savePlaylists(updated)
-                    storage.setActivePlaylistId(entry.id)
-                    loadPlaylist()
-                }
-            }
-            .show()
-    }
-
-    private fun showEpgDialog() {
-        val et = EditText(this).apply { setText(storage.getEpgUrl()) }
-        AlertDialog.Builder(this)
-            .setTitle("EPG (XMLTV)")
-            .setView(et)
-            .setPositiveButton("Обновить EPG") { _, _ -> refreshEpg(et.text.toString().trim()) }
-            .setNegativeButton("Закрыть", null)
-            .show()
-    }
-
-    private fun showTimezoneDialog() {
-        val zones = arrayOf("Europe/Moscow", "Europe/Samara", "Asia/Yekaterinburg", "Asia/Novosibirsk", "UTC")
-        AlertDialog.Builder(this)
-            .setTitle("Часовой пояс")
-            .setItems(zones) { _, which ->
-                storage.setTimeZoneId(zones[which])
-                updateClock()
-            }
-            .show()
-    }
-
-    private fun showAboutDialog() {
-        AlertDialog.Builder(this)
-            .setTitle("О приложении VeuxPlayer")
-            .setMessage("Версия 1.1.0\nПакет: com.veux.player")
-            .setPositiveButton("Проверить обновления") { _, _ ->
-                lifecycleScope.launch {
-                    val msg = withContext(Dispatchers.IO) {
-                        try {
-                            val c = (URL("https://api.github.com/repos/YOUR_USER/VeuxTV/releases/latest").openConnection() as HttpURLConnection)
-                            val code = c.responseCode
-                            c.disconnect()
-                            if (code == 200) "Доступен релиз на GitHub" else "Обновлений нет ($code)"
-                        } catch (e: Exception) {
-                            "Ошибка проверки: ${e.localizedMessage}"
-                        }
-                    }
-                    Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
-                }
-            }
-            .setNegativeButton("Закрыть", null)
-            .show()
-    }
-
-    private fun updateViewModeLabel() {
-        btnViewMode.text = when (storage.getViewMode()) {
-            ViewMode.LIST -> "Список"
-            ViewMode.TILE -> "Плитка"
-            ViewMode.GRID -> "Сетка"
-        }
-    }
-
-    private fun updateClock() {
-        if (!storage.isShowClock()) {
-            tvClock.visibility = View.GONE
-            return
-        }
-        tvClock.visibility = View.VISIBLE
-        val fmt = SimpleDateFormat("HH:mm", Locale.getDefault()).apply {
-            timeZone = TimeZone.getTimeZone(storage.getTimeZoneId())
-        }
-        tvClock.text = fmt.format(Date())
-    }
-
-    private fun setSystemBarsVisible(visible: Boolean) {
-        val controller = WindowCompat.getInsetsController(window, window.decorView)
-        if (visible) controller.show(WindowInsetsCompat.Type.systemBars())
-        else {
-            controller.hide(WindowInsetsCompat.Type.systemBars())
-            controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        }
-    }
-
-    private fun applyPhoneLandscapeIfNeeded(landscape: Boolean) {
-        if (isTelevision(this)) return
-        requestedOrientation = if (landscape) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        else ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
-    }
-
-    private fun isTelevision(context: Context): Boolean {
-        val uiMode = context.resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK
-        return uiMode == Configuration.UI_MODE_TYPE_TELEVISION ||
-            context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
-    }
-
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (isFullscreenPlayer && event.action == KeyEvent.ACTION_DOWN) {
-            when (event.keyCode) {
-                KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_DPAD_UP -> {
-                    switchChannel(1)
-                    return true
-                }
-                KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_DPAD_DOWN -> {
-                    switchChannel(-1)
-                    return true
-                }
-            }
-        }
-        return super.dispatchKeyEvent(event)
-    }
-
-    override fun onDestroy() {
-        clockHandler.removeCallbacks(clockRunnable)
-        clockHandler.removeCallbacks(overlayHideRunnable)
-        player.release()
-        super.onDestroy()
-    }
-}
+    private fun
