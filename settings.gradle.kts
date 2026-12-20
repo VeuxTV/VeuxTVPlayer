@@ -12,5 +12,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "VeuxTVPlus"
+rootProject.name = "VeuxPlayer"
 include(":app")
