@@ -1,0 +1,115 @@
+package com.veux.player
+
+import android.content.Context
+import android.content.SharedPreferences
+import org.json.JSONArray
+import org.json.JSONObject
+
+enum class ViewMode {
+    LIST,
+    TILE,
+    GRID
+}
+
+data class PlaylistEntry(
+    val id: String,
+    val name: String,
+    val url: String
+)
+
+class AppStorage(context: Context) {
+
+    private val prefs: SharedPreferences =
+        context.getSharedPreferences("veux_player_prefs", Context.MODE_PRIVATE)
+
+    fun getPlaylists(): List<PlaylistEntry> {
+        val raw = prefs.getString("playlists_json", null) ?: return emptyList()
+        return try {
+            val arr = JSONArray(raw)
+            buildList {
+                for (i in 0 until arr.length()) {
+                    val obj = arr.optJSONObject(i) ?: continue
+                    val id = obj.optString("id")
+                    val name = obj.optString("name")
+                    val url = obj.optString("url")
+                    if (id.isNotBlank() && url.isNotBlank()) {
+                        add(PlaylistEntry(id, name.ifBlank { "Плейлист" }, url))
+                    }
+                }
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
+    fun savePlaylists(list: List<PlaylistEntry>) {
+        val arr = JSONArray()
+        for (item in list) {
+            val obj = JSONObject()
+            obj.put("id", item.id)
+            obj.put("name", item.name)
+            obj.put("url", item.url)
+            arr.put(obj)
+        }
+        prefs.edit().putString("playlists_json", arr.toString()).apply()
+    }
+
+    fun getActivePlaylistId(): String =
+        prefs.getString("active_playlist_id", "") ?: ""
+
+    fun setActivePlaylistId(id: String) {
+        prefs.edit().putString("active_playlist_id", id).apply()
+    }
+
+    fun getEpgUrl(): String =
+        prefs.getString("epg_url", DEFAULT_EPG_URL) ?: DEFAULT_EPG_URL
+
+    fun setEpgUrl(url: String) {
+        prefs.edit().putString("epg_url", url).apply()
+    }
+
+    fun getLastEpgUpdate(): Long =
+        prefs.getLong("last_epg_update", 0L)
+
+    fun setLastEpgUpdate(timestamp: Long) {
+        prefs.edit().putLong("last_epg_update", timestamp).apply()
+    }
+
+    fun isShowClock(): Boolean =
+        prefs.getBoolean("show_clock", true)
+
+    fun setShowClock(show: Boolean) {
+        prefs.edit().putBoolean("show_clock", show).apply()
+    }
+
+    fun getTimeZoneId(): String =
+        prefs.getString("timezone_id", "Europe/Moscow") ?: "Europe/Moscow"
+
+    fun setTimeZoneId(zoneId: String) {
+        prefs.edit().putString("timezone_id", zoneId).apply()
+    }
+
+    fun getViewMode(): ViewMode {
+        val raw = prefs.getString("view_mode", ViewMode.LIST.name) ?: ViewMode.LIST.name
+        return try {
+            ViewMode.valueOf(raw)
+        } catch (_: Exception) {
+            ViewMode.LIST
+        }
+    }
+
+    fun setViewMode(mode: ViewMode) {
+        prefs.edit().putString("view_mode", mode.name).apply()
+    }
+
+    fun isFillAspectRatio(): Boolean =
+        prefs.getBoolean("aspect_fill", false)
+
+    fun setFillAspectRatio(fill: Boolean) {
+        prefs.edit().putBoolean("aspect_fill", fill).apply()
+    }
+
+    companion object {
+        const val DEFAULT_EPG_URL = "https://example.com/epg.xml.gz"
+    }
+}
