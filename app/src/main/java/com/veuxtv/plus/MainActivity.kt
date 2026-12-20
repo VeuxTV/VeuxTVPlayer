@@ -1,0 +1,549 @@
+package com.veuxtv.plus
+
+import android.os.Bundle
+import android.view.KeyEvent
+import android.view.ViewGroup
+import android.widget.FrameLayout
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.annotation.OptIn
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.background
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Fullscreen
+import androidx.compose.material.icons.filled.FullscreenExit
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.MediaItem
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import java.net.HttpURLConnection
+import java.net.URL
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import java.util.TimeZone
+import java.util.UUID
+
+class MainActivity : ComponentActivity() {
+    private var exoPlayer: ExoPlayer? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        val player = ExoPlayer.Builder(this).build().apply {
+            repeatMode = Player.REPEAT_MODE_OFF
+            playWhenReady = true
+        }
+        exoPlayer = player
+
+        setContent {
+            VeuxTvApp(
+                player = player,
+                repository = TvRepository(cacheDir),
+                storage = AppStorage(this)
+            )
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        exoPlayer?.pause()
+    }
+
+    override fun onDestroy() {
+        exoPlayer?.release()
+        exoPlayer = null
+        super.onDestroy()
+    }
+}
+
+private enum class AppDialog {
+    NONE,
+    PLAYLISTS,
+    EPG,
+    TIMEZONE,
+    ABOUT,
+    CHANNEL_ACTIONS,
+    CHANNEL_EPG,
+    CHANNEL_PROPS
+}
+
+@OptIn(UnstableApi::class)
+@Composable
+@kotlin.OptIn(ExperimentalFoundationApi::class)
+private fun VeuxTvApp(
+    player: ExoPlayer,
+    repository: TvRepository,
+    storage: AppStorage
+) {
+    val scope = rememberCoroutineScope()
+
+    var playlists by remember { mutableStateOf(storage.getPlaylists()) }
+    var activePlaylistId by remember {
+        mutableStateOf(storage.getActivePlaylistId() ?: playlists.firstOrNull()?.id)
+    }
+    var channels by remember { mutableStateOf<List<TvChannel>>(emptyList()) }
+    var currentIndex by remember { mutableIntStateOf(0) }
+    var statusText by remember { mutableStateOf("Готово") }
+
+    var epgUrl by remember { mutableStateOf(storage.getEpgUrl()) }
+    var epgMap by remember { mutableStateOf>>(emptyMap()) }
+
+    var isPanelExpanded by remember { mutableStateOf(true) }
+    var isFullscreen by remember { mutableStateOf(false) }
+    var menuExpanded by remember { mutableStateOf(false) }
+    var activeDialog by remember { mutableStateOf(AppDialog.NONE) }
+    var selectedChannelForDialog by remember { mutableStateOf<TvChannel?>(null) }
+
+    var showClock by remember { mutableStateOf(storage.isShowClock()) }
+    var timeZoneId by remember { mutableStateOf(storage.getTimeZoneId()) }
+    var clockText by remember { mutableStateOf("") }
+
+    var updateStatus by remember { mutableStateOf("Версия 1.0.0") }
+
+    val timeFormat = remember(timeZoneId) {
+        SimpleDateFormat("HH:mm", Locale.getDefault()).apply {
+            timeZone = TimeZone.getTimeZone(timeZoneId)
+        }
+    }
+    val dayTimeFormat = remember(timeZoneId) {
+        SimpleDateFormat("EEE dd.MM HH:mm", Locale("ru")).apply {
+            timeZone = TimeZone.getTimeZone(timeZoneId)
+        }
+    }
+
+    LaunchedEffect(timeZoneId) {
+        while (true) {
+            clockText = timeFormat.format(Date())
+            delay(15_000L)
+        }
+    }
+
+    fun getCurrentProgram(ch: TvChannel): EpgProgram? {
+        val now = System.currentTimeMillis()
+        val key = (ch.tvgId ?: ch.name).lowercase()
+        val list = epgMap[key] ?: epgMap[ch.name.lowercase()] ?: return null
+        return list.firstOrNull { now in it.startMillis..it.endMillis }
+    }
+
+    fun getWeekPrograms(ch: TvChannel): List<EpgProgram> {
+        val now = System.currentTimeMillis()
+        val weekLater = now + 7L * 24 * 60 * 60 * 1000
+        val key = (ch.tvgId ?: ch.name).lowercase()
+        val list = epgMap[key] ?: epgMap[ch.name.lowercase()] ?: return emptyList()
+        return list.filter { it.endMillis >= now && it.startMillis <= weekLater }
+    }
+
+    fun playChannel(index: Int) {
+        if (channels.isEmpty()) return
+        val safeIndex = index.mod(channels.size)
+        currentIndex = safeIndex
+        val channel = channels[safeIndex]
+        player.setMediaItem(MediaItem.fromUri(channel.url))
+        player.prepare()
+        player.play()
+        statusText = "Эфир: ${channel.name}"
+    }
+
+    fun loadActivePlaylist() {
+        val active = playlists.firstOrNull { it.id == activePlaylistId } ?: playlists.firstOrNull() ?: return
+        activePlaylistId = active.id
+        storage.setActivePlaylistId(active.id)
+        statusText = "Загрузка: ${active.name}..."
+        scope.launch {
+            repository.loadPlaylist(active.url)
+                .onSuccess { loaded ->
+                    channels = loaded
+                    if (loaded.isNotEmpty()) playChannel(0)
+                    else statusText = "Плейлист пуст"
+                }
+                .onFailure { err ->
+                    statusText = "Ошибка: ${err.localizedMessage ?: "нет связи"}"
+                }
+        }
+    }
+
+    fun loadEpgData() {
+        if (epgUrl.isBlank()) return
+        storage.setEpgUrl(epgUrl)
+        statusText = "Загрузка EPG..."
+        scope.launch {
+            val loaded = EpgParser.loadEpg(epgUrl)
+            epgMap = loaded
+            statusText = if (loaded.isNotEmpty()) {
+                "EPG загружен (${loaded.size} каналов)"
+            } else {
+                "EPG не загружен или пуст"
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        loadActivePlaylist()
+        if (epgUrl.isNotBlank()) loadEpgData()
+    }
+
+    Row(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xFF0E1117))
+            .statusBarsPadding()
+            .displayCutoutPadding()
+            .onKeyEvent { event ->
+                if (event.nativeKeyEvent.action != KeyEvent.ACTION_DOWN) return@onKeyEvent false
+                when (event.nativeKeyEvent.keyCode) {
+                    KeyEvent.KEYCODE_CHANNEL_UP, KeyEvent.KEYCODE_DPAD_UP -> {
+                        if (isFullscreen || !isPanelExpanded) {
+                            playChannel(currentIndex + 1)
+                            true
+                        } else false
+                    }
+                    KeyEvent.KEYCODE_CHANNEL_DOWN, KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        if (isFullscreen || !isPanelExpanded) {
+                            playChannel(currentIndex - 1)
+                            true
+                        } else false
+                    }
+                    else -> false
+                }
+            }
+    ) {
+        if (isPanelExpanded && !isFullscreen) {
+            Column(
+                modifier = Modifier
+                    .weight(0.36f)
+                    .fillMaxHeight()
+                    .background(Color(0xFF161B22))
+                    .padding(10.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = "VeuxTV+",
+                        color = Color.White,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
+                        style = MaterialTheme.typography.titleMedium,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (showClock) {
+                        Text(
+                            text = clockText,
+                            color = Color(0xFF9CA3AF),
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(end = 4.dp)
+                        )
+                    }
+                    Box {
+                        IconButton(onClick = { menuExpanded = true }) {
+                            Icon(Icons.Default.MoreVert, contentDescription = "Меню", tint = Color.White)
+                        }
+                        DropdownMenu(
+                            expanded = menuExpanded,
+                            onDismissRequest = { menuExpanded = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Обновить плейлист") },
+                                onClick = { menuExpanded = false; loadActivePlaylist() }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Плейлисты") },
+                                onClick = { menuExpanded = false; activeDialog = AppDialog.PLAYLISTS }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("EPG (Программа передач)") },
+                                onClick = { menuExpanded = false; activeDialog = AppDialog.EPG }
+                            )
+                            DropdownMenuItem(
+                                text = { Text(if (showClock) "Скрыть время" else "Показывать время") },
+                                onClick = {
+                                    menuExpanded = false
+                                    showClock = !showClock
+                                    storage.setShowClock(showClock)
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Часовой пояс") },
+                                onClick = { menuExpanded = false; activeDialog = AppDialog.TIMEZONE }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("О приложении") },
+                                onClick = { menuExpanded = false; activeDialog = AppDialog.ABOUT }
+                            )
+                        }
+                    }
+                }
+
+                Spacer(Modifier.height(6.dp))
+
+                LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    itemsIndexed(channels) { index, ch ->
+                        val selected = index == currentIndex
+                        val nowProg = getCurrentProgram(ch)
+                        Surface(
+                            color = if (selected) Color(0xFF2563EB) else Color(0xFF21262D),
+                            shape = MaterialTheme.shapes.medium,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .focusable()
+                                .combinedClickable(
+                                    onClick = { playChannel(index) },
+                                    onLongClick = {
+                                        selectedChannelForDialog = ch
+                                        activeDialog = AppDialog.CHANNEL_ACTIONS
+                                    }
+                                )
+                        ) {
+                            Column(modifier = Modifier.padding(10.dp)) {
+                                Text(
+                                    text = "${index + 1}.${ch.name}",
+                                    color = Color.White,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal
+                                )
+                                Text(
+                                    text = nowProg?.title ?: ch.group,
+                                    color = Color(0xFFD1D5DB),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier
+                .weight(if (isPanelExpanded && !isFullscreen) 0.64f else 1f)
+                .fillMaxHeight()
+                .padding(if (isFullscreen) 0.dp else 8.dp)
+        ) {
+            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                AndroidView(
+                    factory = { ctx ->
+                        PlayerView(ctx).apply {
+                            this.player = player
+                            useController = true
+                            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                            layoutParams = FrameLayout.LayoutParams(
+                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                ViewGroup.LayoutParams.MATCH_PARENT
+                            )
+                        }
+                    },
+                    update = { view ->
+                        view.resizeMode = if (isFullscreen) {
+                            AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                        } else {
+                            AspectRatioFrameLayout.RESIZE_MODE_FIT
+                        }
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(8.dp)
+                ) {
+                    if (!isFullscreen) {
+                        IconButton(
+                            onClick = { isPanelExpanded = !isPanelExpanded },
+                            modifier = Modifier
+                                .size(44.dp)
+                                .background(Color(0x88000000), MaterialTheme.shapes.small)
+                        ) {
+                            Icon(Icons.Default.Menu, contentDescription = "Список каналов", tint = Color.White)
+                        }
+                        Spacer(modifier = Modifier.width(6.dp))
+                    }
+                    IconButton(
+                        onClick = { isFullscreen = !isFullscreen },
+                        modifier = Modifier
+                            .size(44.dp)
+                            .background(Color(0x88000000), MaterialTheme.shapes.small)
+                    ) {
+                        Icon(
+                            imageVector = if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+                            contentDescription = "Во весь экран",
+                            tint = Color.White
+                        )
+                    }
+                }
+            }
+
+            if (!isFullscreen) {
+                Text(
+                    text = statusText,
+                    color = Color(0xFFE5E7EB),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodySmall,
+                    modifier = Modifier.padding(top = 6.dp)
+                )
+            }
+        }
+    }
+
+    when (activeDialog) {
+        AppDialog.PLAYLISTS -> {
+            var newName by remember { mutableStateOf("") }
+            var newUrl by remember { mutableStateOf("") }
+            AlertDialog(
+                onDismissRequest = { activeDialog = AppDialog.NONE },
+                title = { Text("Плейлисты") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        playlists.forEach { p ->
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                TextButton(
+                                    onClick = {
+                                        activePlaylistId = p.id
+                                        activeDialog = AppDialog.NONE
+                                        loadActivePlaylist()
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(if (p.id == activePlaylistId) "✓ ${p.name}" else p.name)
+                                }
+                                TextButton(onClick = {
+                                    val updated = playlists.filterNot { it.id == p.id }
+                                    playlists = updated
+                                    storage.savePlaylists(updated)
+                                }) {
+                                    Text("Удалить", color = Color(0xFFEF4444))
+                                }
+                            }
+                        }
+                        OutlinedTextField(
+                            value = newName,
+                            onValueChange = { newName = it },
+                            label = { Text("Название") },
+                            singleLine = true
+                        )
+                        OutlinedTextField(
+                            value = newUrl,
+                            onValueChange = { newUrl = it },
+                            label = { Text("Ссылка .m3u") },
+                            singleLine = true
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(onClick = {
+                        if (newUrl.isNotBlank()) {
+                            val entry = PlaylistEntry(
+                                id = UUID.randomUUID().toString(),
+                                name = newName.ifBlank { "Плейлист ${playlists.size + 1}" },
+                                url = newUrl.trim()
+                            )
+                            val updated = playlists + entry
+                            playlists = updated
+                            storage.savePlaylists(updated)
+                            activePlaylistId = entry.id
+                            activeDialog = AppDialog.NONE
+                            loadActivePlaylist()
+                        }
+                    }) { Text("Добавить") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { activeDialog = AppDialog.NONE }) { Text("Закрыть") }
+                }
+            )
+        }
+
+        AppDialog.EPG -> {
+            AlertDialog(
+                onDismissRequest = { activeDialog = AppDialog.NONE },
+                title = { Text("EPG (XMLTV)") },
+                text = {
+                    OutlinedTextField(
+                        value = epgUrl,
+                        onValueChange = { epgUrl = it },
+                        label = { Text("Ссылка на xmltv.xml или .gz") },
+                        singleLine = true
+                    )
+                },
+                confirmButton = {
+                    Button(onClick = {
+                        activeDialog = AppDialog.NONE
+                        loadEpgData()
+                    }) { Text("Загрузить") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { activeDialog = AppDialog.NONE }) { Text("Отмена") }
+                }
+            )
+        }
+
+        AppDialog.TIMEZONE -> {
+            val zones = listOf(
+                "Europe/Moscow",
+                "Europe/Samara",
+                "Asia/Y
