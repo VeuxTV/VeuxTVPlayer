@@ -18,7 +18,7 @@ object EpgParser {
         SimpleDateFormat("yyyyMMddHHmmss", Locale.US)
     )
 
-    suspend fun loadEpg(epgUrl: String): Result>> =
+    suspend fun loadEpg(epgUrl: String): kotlin.Result>> =
         withContext(Dispatchers.IO) {
             try {
                 val conn = (URL(epgUrl).openConnection() as HttpURLConnection).apply {
@@ -93,9 +93,9 @@ object EpgParser {
                 }
 
                 map.values.forEach { list -> list.sortBy { it.startMillis } }
-                Result.success(map.mapValues { it.value.toList() })
+                kotlin.Result.success(map.mapValues { it.value.toList() })
             } catch (e: Exception) {
-                Result.failure(e)
+                kotlin.Result.failure(e)
             }
         }
 
