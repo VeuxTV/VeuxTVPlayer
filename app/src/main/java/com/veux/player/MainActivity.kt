@@ -343,12 +343,12 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun refreshEpg(url: String) {
+        private fun refreshEpg(url: String) {
         if (url.isBlank()) return
         storage.setEpgUrl(url)
         tvStatus.text = "Обновление EPG..."
         lifecycleScope.launch {
-            val result: Result>> = EpgParser.loadEpg(url)
+            val result: kotlin.Result>> = EpgParser.loadEpg(url)
             result
                 .onSuccess { loadedMap ->
                     epgMap = loadedMap
@@ -363,6 +363,7 @@ class MainActivity : AppCompatActivity() {
                 }
         }
     }
+
 
     private fun openChannelFullscreen(index: Int) {
         if (allChannels.isEmpty()) return
