@@ -348,17 +348,18 @@ class MainActivity : AppCompatActivity() {
         storage.setEpgUrl(url)
         tvStatus.text = "Обновление EPG..."
         lifecycleScope.launch {
-            EpgParser.loadEpg(url)
-                .onSuccess {
-                    epgMap = it
+            val result: Result>> = EpgParser.loadEpg(url)
+            result
+                .onSuccess { loadedMap ->
+                    epgMap = loadedMap
                     storage.setLastEpgUpdate(System.currentTimeMillis())
                     adapter.notifyDataSetChanged()
                     shelfAdapter.notifyDataSetChanged()
                     drawerAdapter.notifyDataSetChanged()
-                    tvStatus.text = "EPG обновлён (${it.size})"
+                    tvStatus.text = "EPG обновлён (${loadedMap.size})"
                 }
-                .onFailure {
-                    tvStatus.text = "Ошибка EPG: ${it.localizedMessage}"
+                .onFailure { err ->
+                    tvStatus.text = "Ошибка EPG: ${err.localizedMessage}"
                 }
         }
     }
