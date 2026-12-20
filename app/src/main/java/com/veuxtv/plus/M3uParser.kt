@@ -1,9 +1,10 @@
-package com.veuxtv.plus
+package com.veux.player
 
 object M3uParser {
     private val groupRegex = Regex("""group-title="([^"]*)"""")
     private val logoRegex = Regex("""tvg-logo="([^"]*)"""")
     private val idRegex = Regex("""tvg-id="([^"]*)"""")
+    private val tvgNameRegex = Regex("""tvg-name="([^"]*)"""")
 
     fun parse(content: String): List<TvChannel> {
         val channels = mutableListOf<TvChannel>()
@@ -11,6 +12,7 @@ object M3uParser {
         var pendingGroup = "Эфир"
         var pendingLogo: String? = null
         var pendingId: String? = null
+        var pendingTvgName: String? = null
 
         content.lineSequence()
             .map { it.trim() }
@@ -20,7 +22,9 @@ object M3uParser {
                         pendingGroup = groupRegex.find(line)?.groupValues?.get(1)?.ifBlank { "Эфир" } ?: "Эфир"
                         pendingLogo = logoRegex.find(line)?.groupValues?.get(1)?.ifBlank { null }
                         pendingId = idRegex.find(line)?.groupValues?.get(1)?.ifBlank { null }
-                        pendingName = line.substringAfterLast(",", "Канал").trim()
+                        pendingTvgName = tvgNameRegex.find(line)?.groupValues?.get(1)?.ifBlank { null }
+                        val afterComma = line.substringAfterLast(",", "Канал").trim()
+                        pendingName = pendingTvgName ?: afterComma
                     }
                     line.isNotEmpty() && !line.startsWith("#") -> {
                         channels += TvChannel(
@@ -28,12 +32,14 @@ object M3uParser {
                             url = line,
                             group = pendingGroup,
                             logo = pendingLogo,
-                            tvgId = pendingId
+                            tvgId = pendingId,
+                            tvgName = pendingTvgName
                         )
                         pendingName = ""
                         pendingGroup = "Эфир"
                         pendingLogo = null
                         pendingId = null
+                        pendingTvgName = null
                     }
                 }
             }
