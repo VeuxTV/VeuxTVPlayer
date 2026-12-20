@@ -365,31 +365,34 @@ private fun VeuxTvApp(
                 )
 
                 Row(
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(8.dp)
-                ) {
-                    if (!isFullscreen) {
-                        IconButton(
-                            onClick = { isPanelExpanded = !isPanelExpanded },
-                            modifier = Modifier.background(Color(0x88000000), MaterialTheme.shapes.small)
-                        ) {
-                            Icon(Icons.Default.Menu, contentDescription = "Список каналов", tint = Color.White)
-                        }
-                    }
-                    Spacer(Modifier.width(6.dp))
-                    IconButton(
-                        onClick = { isFullscreen = !isFullscreen },
-                        modifier = Modifier.background(Color(0x88000000), MaterialTheme.shapes.small)
-                    ) {
-                        Icon(
-                            if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
-                            contentDescription = "Во весь экран",
-                            tint = Color.White
-                        )
-                    }
-                }
-            }
+    modifier = Modifier
+        .align(Alignment.TopStart)
+        .padding(8.dp)
+) {
+    if (!isFullscreen) {
+        IconButton(
+            onClick = { isPanelExpanded = !isPanelExpanded },
+            modifier = Modifier
+                .size(44.dp)
+                .background(Color(0x88000000), MaterialTheme.shapes.small)
+        ) {
+            Icon(Icons.Default.Menu, contentDescription = "Список каналов", tint = Color.White)
+        }
+        Spacer(modifier = Modifier.width(6.dp))
+    }
+    IconButton(
+        onClick = { isFullscreen = !isFullscreen },
+        modifier = Modifier
+            .size(44.dp)
+            .background(Color(0x88000000), MaterialTheme.shapes.small)
+    ) {
+        Icon(
+            imageVector = if (isFullscreen) Icons.Default.FullscreenExit else Icons.Default.Fullscreen,
+            contentDescription = "Во весь экран",
+            tint = Color.White
+        )
+    }
+}
 
             if (!isFullscreen) {
                 Text(
