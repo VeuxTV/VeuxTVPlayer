@@ -1,4 +1,4 @@
-package com.veuxtv.plus
+package com.veux.player
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -6,14 +6,14 @@ import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
 
-class TvRepository(private val cacheDir: File) {
-    private val cacheFile = File(cacheDir, "veuxtv_playlist.m3u")
+class TvRepository(cacheDir: File) {
+    private val cacheFile = File(cacheDir, "veuxplayer_playlist.m3u")
 
     suspend fun loadPlaylist(playlistUrl: String): Result<List<TvChannel>> = withContext(Dispatchers.IO) {
         try {
             val connection = (URL(playlistUrl).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 8000
-                readTimeout = 12000
+                connectTimeout = 15000
+                readTimeout = 20000
                 requestMethod = "GET"
             }
             val text = connection.inputStream.bufferedReader().use { it.readText() }
