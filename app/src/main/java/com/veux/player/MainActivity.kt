@@ -43,25 +43,22 @@ class MainActivity : AppCompatActivity() {
 
     // Контейнеры и списки каталога
     private lateinit var catalogContainer: View
-    private lateinit var rvChannels: RecyclerView
-    private lateinit var tvEpgStatus: TextView
-    private lateinit var btnCheckUpdates: Button
+    private lateinit var recyclerChannels: RecyclerView
+    private lateinit var tvStatus: TextView
 
     // Контейнеры и элементы плеера
     private lateinit var playerContainer: View
     private lateinit var playerView: PlayerView
     private lateinit var topOverlay: View
     private lateinit var phoneSwitchOverlay: View
-    private lateinit var ivChannelLogo: ImageView
-    private lateinit var tvChannelTitle: TextView
-    private lateinit var tvChannelEpg: TextView
-    private lateinit var btnPip: ImageButton
-    private lateinit var btnAspectRatio: ImageButton
-    private lateinit var btnExitFullscreen: ImageButton
-    private lateinit var btnPrevChannel: ImageButton
-    private lateinit var btnNextChannel: ImageButton
-    private lateinit var btnRewind: ImageButton
-    private lateinit var btnForward: ImageButton
+    private lateinit var ivOverlayLogo: ImageView
+    private lateinit var tvOverlayTitle: TextView
+    private lateinit var tvOverlayEpg: TextView
+    private lateinit var btnPip: Button
+    private lateinit var btnAspectRatio: Button
+    private lateinit var btnExitFullscreen: Button
+    private lateinit var btnPrevChannel: Button
+    private lateinit var btnNextChannel: Button
 
     // ТВ-ящик каналов
     private lateinit var tvChannelDrawer: View
