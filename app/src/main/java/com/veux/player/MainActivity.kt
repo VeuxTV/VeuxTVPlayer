@@ -896,7 +896,7 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun checkUpdates(showNoUpdateToast: Boolean) {
+        private fun checkUpdates(showNoUpdateToast: Boolean) {
         lifecycleScope.launch {
             UpdateManager.checkForUpdate(this@MainActivity, storage.getUpdateManifestUrl())
                 .onSuccess { info ->
@@ -910,7 +910,7 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
                 .onFailure { e ->
-                    if (isFinishing || isDestroyed) return@onSuccess
+                    if (isFinishing || isDestroyed) return@onFailure
                     if (showNoUpdateToast) {
                         Toast.makeText(
                             this@MainActivity,
@@ -921,6 +921,7 @@ class MainActivity : AppCompatActivity() {
                 }
         }
     }
+
 
     private fun showUpdateAvailableDialog(info: AppUpdateInfo) {
         AlertDialog.Builder(this)
