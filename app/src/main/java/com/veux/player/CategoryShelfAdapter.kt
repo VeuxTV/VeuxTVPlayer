@@ -1,6 +1,5 @@
 package com.veux.player
 
-import com.veuxplayer.app.R
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
