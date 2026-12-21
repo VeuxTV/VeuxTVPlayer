@@ -5,7 +5,7 @@ plugins {
 }
 
 android {
-    namespace = "com.veuxplayer.app"
+    namespace = "com.veux.player"
     compileSdk = 35
 
     defaultConfig {
