@@ -1,6 +1,5 @@
 package com.veux.player
 
-import com.veuxplayer.app.R
 import android.app.AlertDialog
 import android.app.PictureInPictureParams
 import android.content.Context
@@ -31,19 +30,20 @@ import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import coil.load
-import kotlinx.coroutines.Dispatchers
+import com.google.android.material.switchmaterial.SwitchMaterial
+import com.veuxplayer.app.R
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import java.net.HttpURLConnection
-import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -56,6 +56,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var storage: AppStorage
     private lateinit var repository: TvRepository
     private lateinit var player: ExoPlayer
+    private lateinit var trackSelector: DefaultTrackSelector
 
     private lateinit var catalogContainer: View
     private lateinit var playerContainer: View
@@ -76,6 +77,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnExitFullscreen: Button
     private lateinit var btnPrevChannel: Button
     private lateinit var btnNextChannel: Button
+    private lateinit var btnRewind: Button
+    private lateinit var btnForward: Button
     private lateinit var recyclerChannels: RecyclerView
 
     private lateinit var adapter: ChannelAdapter
@@ -108,24 +111,46 @@ class MainActivity : AppCompatActivity() {
         storage = AppStorage(this)
         repository = TvRepository(cacheDir)
 
-        player = ExoPlayer.Builder(this).build().apply {
-            repeatMode = Player.REPEAT_MODE_OFF
-            playWhenReady = true
-            addListener(object : Player.Listener {
-                override fun onPlayerError(error: PlaybackException) {
-                    if (::tvPlayerError.isInitialized) {
-                        tvPlayerError.visibility = View.VISIBLE
-                        tvPlayerError.text = "Ошибка запуска канала: ${error.errorCodeName}"
-                    }
-                }
-
-                override fun onPlaybackStateChanged(playbackState: Int) {
-                    if (playbackState == Player.STATE_READY && ::tvPlayerError.isInitialized) {
-                        tvPlayerError.visibility = View.GONE
-                    }
-                }
-            })
+        trackSelector = DefaultTrackSelector(this).apply {
+            setParameters(
+                buildUponParameters()
+                    .clearOverrides()
+                    .setForceHighestSupportedBitrate(false)
+                    .setAllowVideoMixedMimeTypeAdaptiveness(true)
+                    .setAllowAudioMixedMimeTypeAdaptiveness(true)
+            )
         }
+
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                15_000,
+                60_000,
+                1_500,
+                3_000
+            )
+            .build()
+
+        player = ExoPlayer.Builder(this)
+            .setTrackSelector(trackSelector)
+            .setLoadControl(loadControl)
+            .build().apply {
+                repeatMode = Player.REPEAT_MODE_OFF
+                playWhenReady = true
+                addListener(object : Player.Listener {
+                    override fun onPlayerError(error: PlaybackException) {
+                        if (::tvPlayerError.isInitialized) {
+                            tvPlayerError.visibility = View.VISIBLE
+                            tvPlayerError.text = "Ошибка запуска канала: ${error.errorCodeName}"
+                        }
+                    }
+
+                    override fun onPlaybackStateChanged(playbackState: Int) {
+                        if (playbackState == Player.STATE_READY && ::tvPlayerError.isInitialized) {
+                            tvPlayerError.visibility = View.GONE
+                        }
+                    }
+                })
+            }
 
         bindViews()
         setupRecycler()
@@ -134,6 +159,9 @@ class MainActivity : AppCompatActivity() {
 
         loadPlaylist()
         autoRefreshEpgIfNeeded()
+        if (storage.isAutoUpdateCheckEnabled()) {
+            checkUpdates(showNoUpdateToast = false)
+        }
         clockHandler.post(clockRunnable)
     }
 
@@ -159,6 +187,34 @@ class MainActivity : AppCompatActivity() {
         btnNextChannel = findViewById(R.id.btnNextChannel)
         recyclerChannels = findViewById(R.id.recyclerChannels)
 
+        // Добавляем кнопки перемотки в нижнюю панель телефона, если их нет в XML
+        val density = resources.displayMetrics.density
+        val switchLayout = phoneSwitchOverlay as? LinearLayout
+        btnRewind = Button(this).apply {
+            text = "⏪ -10с"
+            textSize = 12f
+            setOnClickListener { seekBy(-10_000L) }
+        }
+        btnForward = Button(this).apply {
+            text = "+10с ⏩"
+            textSize = 12f
+            setOnClickListener { seekBy(10_000L) }
+        }
+        switchLayout?.let { bar ->
+            bar.removeAllViews()
+            val lp = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                (40 * density).toInt()
+            ).apply { marginEnd = (8 * density).toInt() }
+            bar.addView(btnPrevChannel, lp)
+            bar.addView(btnRewind, lp)
+            bar.addView(btnForward, lp)
+            bar.addView(btnNextChannel, LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                (40 * density).toInt()
+            ))
+        }
+
         playerView.player = player
         playerView.useController = false
         applyAspectRatioMode()
@@ -171,6 +227,29 @@ class MainActivity : AppCompatActivity() {
         applyStatusBarPadding()
         updateViewModeLabel()
         updateClock()
+    }
+
+    private fun seekBy(deltaMs: Long) {
+        if (!::player.isInitialized) return
+        val duration = player.duration
+        val target = (player.currentPosition + deltaMs).let { candidate ->
+            if (duration > 0L) candidate.coerceIn(0L, duration) else candidate.coerceAtLeast(0L)
+        }
+        player.seekTo(target)
+        Toast.makeText(
+            this,
+            if (deltaMs < 0) "Перемотка -10с" else "Перемотка +10с",
+            Toast.LENGTH_SHORT
+        ).show()
+        showPlayerOverlays()
+    }
+
+    private fun applyAdaptiveTrackSelection() {
+        trackSelector.parameters = trackSelector.buildUponParameters()
+            .clearOverridesOfType(androidx.media3.common.C.TRACK_TYPE_VIDEO)
+            .clearOverridesOfType(androidx.media3.common.C.TRACK_TYPE_AUDIO)
+            .setForceHighestSupportedBitrate(false)
+            .build()
     }
 
     private fun applyAspectRatioMode() {
@@ -514,6 +593,7 @@ class MainActivity : AppCompatActivity() {
         currentIndex = index.mod(allChannels.size)
         val ch = allChannels[currentIndex]
         tvPlayerError.visibility = View.GONE
+        applyAdaptiveTrackSelection()
 
         playerView.animate().cancel()
         playerView.translationX = 0f
@@ -623,36 +703,87 @@ class MainActivity : AppCompatActivity() {
         return null
     }
 
-    private fun getWeekPrograms(ch: TvChannel): List<EpgProgram> {
+    private fun getProgramsForMode(ch: TvChannel, weekMode: Boolean): List<EpgProgram> {
         val now = System.currentTimeMillis()
-        val end = now + 7L * 24 * 60 * 60 * 1000
         val keys = listOfNotNull(ch.tvgId, ch.tvgName, ch.name).map { it.lowercase(Locale.US) }
-        for (k in keys) {
-            val list = epgMap[k]
-            if (!list.isNullOrEmpty()) return list.filter { it.endMillis >= now && it.startMillis <= end }
+        val raw = keys.firstNotNullOfOrNull { k -> epgMap[k]?.takeIf { it.isNotEmpty() } } ?: return emptyList()
+        val endBound = if (weekMode) {
+            now + 7L * 24 * 60 * 60 * 1000
+        } else {
+            now + 24L * 60 * 60 * 1000
         }
-        return emptyList()
+        return raw.filter { it.endMillis >= now - 2 * 60 * 60 * 1000L && it.startMillis <= endBound }
     }
 
     private fun showChannelDialog(channel: TvChannel) {
         AlertDialog.Builder(this)
             .setTitle(channel.name)
-            .setItems(arrayOf("Программа передач на неделю", "Свойства (FPS, разрешение)")) { _, which ->
-                if (which == 0) showWeekEpgDialog(channel) else showPropsDialog(channel)
+            .setItems(arrayOf("Программа передач", "Свойства (FPS, разрешение)")) { _, which ->
+                if (which == 0) showEpgBrowserDialog(channel) else showPropsDialog(channel)
             }
             .show()
     }
 
-    private fun showWeekEpgDialog(channel: TvChannel) {
+    private fun showEpgBrowserDialog(channel: TvChannel) {
+        val density = resources.displayMetrics.density
+        val pad = (12 * density).toInt()
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad, pad, pad)
+        }
+
+        val tabsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val btnDay = Button(this).apply { text = "День" }
+        val btnWeek = Button(this).apply { text = "Неделя" }
+        tabsRow.addView(btnDay, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        tabsRow.addView(btnWeek, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        root.addView(tabsRow)
+
+        val rvEpg = RecyclerView(this).apply {
+            layoutManager = LinearLayoutManager(this@MainActivity)
+            descendantFocusability = RecyclerView.FOCUS_AFTER_DESCENDANTS
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                (380 * density).toInt()
+            )
+        }
+        val epgAdapter = EpgAdapter(storage.getTimeZoneId()) { program ->
+            showProgramDescriptionDialog(program)
+        }
+        rvEpg.adapter = epgAdapter
+        root.addView(rvEpg)
+
+        fun applyMode(weekMode: Boolean) {
+            btnDay.isEnabled = weekMode
+            btnWeek.isEnabled = !weekMode
+            val list = getProgramsForMode(channel, weekMode)
+            epgAdapter.submitPrograms(list, weekMode)
+        }
+
+        btnDay.setOnClickListener { applyMode(false) }
+        btnWeek.setOnClickListener { applyMode(true) }
+        applyMode(false)
+
+        AlertDialog.Builder(this)
+            .setTitle("EPG: ${channel.name}")
+            .setView(root)
+            .setPositiveButton("Закрыть", null)
+            .show()
+    }
+
+    private fun showProgramDescriptionDialog(program: EpgProgram) {
         val fmt = SimpleDateFormat("EEE dd.MM HH:mm", Locale("ru")).apply {
             timeZone = TimeZone.getTimeZone(storage.getTimeZoneId())
         }
-        val list = getWeekPrograms(channel)
-        val text = if (list.isEmpty()) "Программа не найдена"
-        else list.joinToString("\n") { "${fmt.format(Date(it.startMillis))} — ${it.title}" }
+        val body = buildString {
+            appendLine("${fmt.format(Date(program.startMillis))} — ${fmt.format(Date(program.endMillis))}")
+            appendLine()
+            append(program.description.ifBlank { "Описание отсутствует." })
+        }
         AlertDialog.Builder(this)
-            .setTitle("EPG: ${channel.name}")
-            .setMessage(text)
+            .setTitle(program.title)
+            .setMessage(body)
             .setPositiveButton("OK", null)
             .show()
     }
@@ -735,28 +866,72 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showAboutDialog() {
+        val density = resources.displayMetrics.density
+        val pad = (16 * density).toInt()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad, pad, pad)
+        }
+        val tvInfo = TextView(this).apply {
+            text = "VeuxPlayer\nПакет: com.veux.player\nМанифест: ${storage.getUpdateManifestUrl()}"
+            setTextColor(0xFFE5E7EB.toInt())
+        }
+        val swAutoCheck = SwitchMaterial(this).apply {
+            text = "Автоматическая проверка обновлений"
+            isChecked = storage.isAutoUpdateCheckEnabled()
+            setOnCheckedChangeListener { _, checked ->
+                storage.setAutoUpdateCheckEnabled(checked)
+            }
+        }
+        container.addView(tvInfo)
+        container.addView(swAutoCheck)
+
         AlertDialog.Builder(this)
-            .setTitle("О приложении VeuxPlayer")
-            .setMessage("Версия 1.1.0\nПакет: com.veux.player")
+            .setTitle("О приложении и обновления")
+            .setView(container)
             .setPositiveButton("Проверить обновления") { _, _ ->
-                lifecycleScope.launch {
-                    val msg = withContext(Dispatchers.IO) {
-                        try {
-                            val c = (URL("https://api.github.com/repos/YOUR_USER/VeuxTV/releases/latest")
-                                .openConnection() as HttpURLConnection)
-                            val code = c.responseCode
-                            c.disconnect()
-                            if (code == 200) "Доступен релиз на GitHub" else "Обновлений нет ($code)"
-                        } catch (e: Exception) {
-                            "Ошибка проверки: ${e.localizedMessage}"
-                        }
-                    }
-                    if (!isFinishing && !isDestroyed) {
-                        Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
-                    }
-                }
+                checkUpdates(showNoUpdateToast = true)
             }
             .setNegativeButton("Закрыть", null)
+            .show()
+    }
+
+    private fun checkUpdates(showNoUpdateToast: Boolean) {
+        lifecycleScope.launch {
+            UpdateManager.checkForUpdate(this@MainActivity, storage.getUpdateManifestUrl())
+                .onSuccess { info ->
+                    if (isFinishing || isDestroyed) return@onSuccess
+                    if (info == null) {
+                        if (showNoUpdateToast) {
+                            Toast.makeText(this@MainActivity, "Обновлений нет", Toast.LENGTH_SHORT).show()
+                        }
+                    } else {
+                        showUpdateAvailableDialog(info)
+                    }
+                }
+                .onFailure { e ->
+                    if (isFinishing || isDestroyed) return@onSuccess
+                    if (showNoUpdateToast) {
+                        Toast.makeText(
+                            this@MainActivity,
+                            "Ошибка проверки: ${e.localizedMessage}",
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+        }
+    }
+
+    private fun showUpdateAvailableDialog(info: AppUpdateInfo) {
+        AlertDialog.Builder(this)
+            .setTitle("Доступно обновление ${info.versionName}")
+            .setMessage(UpdateManager.formatChangelogForDialog(info))
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Скачать обновление") { _, _ ->
+                UpdateManager.downloadAndInstallApk(this, info) { msg ->
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                }
+            }
             .show()
     }
 
@@ -847,6 +1022,16 @@ class MainActivity : AppCompatActivity() {
                 KeyEvent.KEYCODE_CHANNEL_DOWN,
                 KeyEvent.KEYCODE_DPAD_DOWN -> {
                     switchChannel(-1)
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_REWIND,
+                KeyEvent.KEYCODE_DPAD_LEFT -> {
+                    seekBy(-10_000L)
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
+                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    seekBy(10_000L)
                     return true
                 }
             }
