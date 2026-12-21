@@ -141,7 +141,7 @@
                 android:focusableInTouchMode="true" />
         </LinearLayout>
 
-        <!-- Верхняя плашка: логотип + номер/название + текущая программа + FIT/FILL + Свернуть -->
+        <!-- Верхняя плашка: логотип + номер/название + текущая программа + PiP + FIT/FILL + Свернуть -->
         <LinearLayout
             android:id="@+id/topOverlay"
             android:layout_width="match_parent"
@@ -187,6 +187,16 @@
                     android:textColor="#D1D5DB"
                     android:textSize="12sp" />
             </LinearLayout>
+
+            <Button
+                android:id="@+id/btnPip"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:layout_marginEnd="6dp"
+                android:clickable="true"
+                android:focusable="true"
+                android:text="PiP ON"
+                android:textSize="12sp" />
 
             <Button
                 android:id="@+id/btnAspectRatio"
