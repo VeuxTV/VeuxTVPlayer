@@ -104,7 +104,23 @@ class AppStorage(context: Context) {
         prefs.edit().putBoolean("pip_enabled", enabled).apply()
     }
 
+    fun isAutoUpdateCheckEnabled(): Boolean =
+        prefs.getBoolean("auto_update_check", true)
+
+    fun setAutoUpdateCheckEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("auto_update_check", enabled).apply()
+    }
+
+    fun getUpdateManifestUrl(): String =
+        prefs.getString("update_manifest_url", DEFAULT_UPDATE_MANIFEST_URL) ?: DEFAULT_UPDATE_MANIFEST_URL
+
+    fun setUpdateManifestUrl(url: String) {
+        prefs.edit().putString("update_manifest_url", url).apply()
+    }
+
     companion object {
         const val DEFAULT_EPG_URL = "https://example.com/epg.xml.gz"
+        const val DEFAULT_UPDATE_MANIFEST_URL =
+            "https://raw.githubusercontent.com/VeuxTV/VeuxTVPlayer/main/update.json"
     }
 }
