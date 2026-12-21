@@ -60,7 +60,7 @@ class ChannelAdapter(
     class ChannelViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
         private val titleView: TextView = itemView.findViewById(android.R.id.text1)
         private val subtitleView: TextView = itemView.findViewById(android.R.id.text2)
-        private val logoView: ImageView? = itemView.findViewById(R.id.icon)
+        private val logoView: ImageView? = itemView.findViewById(android.R.id.icon)
 
         fun bind(item: TvChannelItem, isSelected: Boolean) {
             titleView.text = "${item.number}. ${item.name}"
