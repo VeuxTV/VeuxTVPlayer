@@ -1,5 +1,6 @@
 package com.veux.player
 
+import android.content.pm.PackageManager
 import android.app.DownloadManager
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -196,12 +197,12 @@ object UpdateManager {
         context.startActivity(intent)
     }
 
-    @Suppress("DEPRECATION")
+        @Suppress("DEPRECATION")
     private fun getCurrentVersionCode(context: Context): Int {
         val pkgInfo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             context.packageManager.getPackageInfo(
                 context.packageName,
-                android.content.pm.PackageManager.PackageManagerFlags.of(0)
+                PackageManager.PackageManagerFlags.of(0)
             )
         } else {
             context.packageManager.getPackageInfo(context.packageName, 0)
@@ -212,4 +213,3 @@ object UpdateManager {
             pkgInfo.versionCode
         }
     }
-}
