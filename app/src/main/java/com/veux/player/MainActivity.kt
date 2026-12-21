@@ -475,7 +475,7 @@ class MainActivity : AppCompatActivity() {
             playerView.animate().translationX(0f).alpha(1f).setDuration(220).start()
         }
 
-        tvOverlayTitle.text = "${currentIndex + 1}.${ch.name}"
+        tvOverlayTitle.text = "${currentIndex + 1}. ${ch.name}"
         tvOverlayEpg.text = getCurrentProgram(ch)?.title ?: ch.group
         if (!ch.logo.isNullOrBlank()) {
             ivOverlayLogo.visibility = View.VISIBLE
@@ -542,7 +542,7 @@ class MainActivity : AppCompatActivity() {
         }
         val list = getWeekPrograms(channel)
         val text = if (list.isEmpty()) "Программа не найдена"
-        else list.joinToString("\n") { "${fmt.format(Date(it.startMillis))} —${it.title}" }
+        else list.joinToString("\n") { "${fmt.format(Date(it.startMillis))} — ${it.title}" }
         AlertDialog.Builder(this)
             .setTitle("EPG: ${channel.name}")
             .setMessage(text)
@@ -556,7 +556,7 @@ class MainActivity : AppCompatActivity() {
         val fps = if (vf != null && vf.frameRate > 0f) "${vf.frameRate} fps" else "Не указано"
         AlertDialog.Builder(this)
             .setTitle("Свойства")
-            .setMessage("Разрешение: $res\nFPS: $fps\nURL:${channel.url}")
+            .setMessage("Разрешение: $res\nFPS: $fps\nURL: ${channel.url}")
             .setPositiveButton("OK", null)
             .show()
     }
@@ -690,4 +690,63 @@ class MainActivity : AppCompatActivity() {
                     View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
                     View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
             }
-            window.decorView.systemUiVisibility
+            window.decorView.systemUiVisibility = flags
+            if (visible) {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+            } else {
+                window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+            }
+        }
+    }
+
+    private fun applyPhoneLandscapeIfNeeded(landscape: Boolean) {
+        if (isTelevision(this)) return
+        requestedOrientation = if (landscape) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
+    private fun isTelevision(context: Context): Boolean {
+        val uiMode = context.resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK
+        return uiMode == Configuration.UI_MODE_TYPE_TELEVISION ||
+            context.packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (isFullscreenPlayer && event.action == KeyEvent.ACTION_DOWN) {
+            if (isTvDrawerOpen) {
+                if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+                    closeTvDrawer()
+                    return true
+                }
+                return super.dispatchKeyEvent(event)
+            }
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_CENTER,
+                KeyEvent.KEYCODE_ENTER,
+                KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                    openTvDrawer()
+                    return true
+                }
+                KeyEvent.KEYCODE_CHANNEL_UP -> {
+                    switchChannel(1)
+                    return true
+                }
+                KeyEvent.KEYCODE_CHANNEL_DOWN -> {
+                    switchChannel(-1)
+                    return true
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    override fun onDestroy() {
+        clockHandler.removeCallbacks(clockRunnable)
+        clockHandler.removeCallbacks(overlayHideRunnable)
+        player.release()
+        super.onDestroy()
+    }
+}
