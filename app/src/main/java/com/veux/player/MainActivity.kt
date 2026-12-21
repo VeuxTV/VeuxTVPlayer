@@ -41,12 +41,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var storage: AppStorage
     private lateinit var player: ExoPlayer
 
-    // Контейнеры и списки каталога
     private lateinit var catalogContainer: View
     private lateinit var recyclerChannels: RecyclerView
     private lateinit var tvStatus: TextView
+    private lateinit var tvClock: TextView
+    private lateinit var btnViewMode: Button
+    private lateinit var btnMenu: ImageButton
+    private lateinit var btnTabChannels: Button
+    private lateinit var btnTabCategories: Button
 
-    // Контейнеры и элементы плеера
     private lateinit var playerContainer: View
     private lateinit var playerView: PlayerView
     private lateinit var topOverlay: View
@@ -54,13 +57,13 @@ class MainActivity : AppCompatActivity() {
     private lateinit var ivOverlayLogo: ImageView
     private lateinit var tvOverlayTitle: TextView
     private lateinit var tvOverlayEpg: TextView
+    private lateinit var tvPlayerError: TextView
     private lateinit var btnPip: Button
     private lateinit var btnAspectRatio: Button
     private lateinit var btnExitFullscreen: Button
     private lateinit var btnPrevChannel: Button
     private lateinit var btnNextChannel: Button
 
-    // ТВ-ящик каналов
     private lateinit var tvChannelDrawer: View
     private lateinit var rvTvDrawerChannels: RecyclerView
     private lateinit var drawerAdapter: ChannelAdapter
@@ -84,11 +87,19 @@ class MainActivity : AppCompatActivity() {
     private val playerListener = object : Player.Listener {
         override fun onPlayerError(error: PlaybackException) {
             if (isFinishing || isDestroyed) return
+            tvPlayerError.visibility = View.VISIBLE
+            tvPlayerError.text = "Ошибка воспроизведения: ${error.errorCodeName}"
             Toast.makeText(
                 this@MainActivity,
                 "Ошибка воспроизведения: ${error.errorCodeName}",
                 Toast.LENGTH_SHORT
             ).show()
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            if (playbackState == Player.STATE_READY || playbackState == Player.STATE_BUFFERING) {
+                tvPlayerError.visibility = View.GONE
+            }
         }
     }
 
@@ -103,7 +114,7 @@ class MainActivity : AppCompatActivity() {
         initTvDrawer()
         bindControls()
 
-        if (storage.isAutoUpdateEnabled()) {
+        if (isAutoUpdateEnabledSafe()) {
             checkUpdates(showNoUpdateToast = false)
         }
     }
@@ -140,24 +151,27 @@ class MainActivity : AppCompatActivity() {
 
     private fun bindViews() {
         catalogContainer = findViewById(R.id.catalogContainer)
-        rvChannels = findViewById(R.id.rvChannels)
-        tvEpgStatus = findViewById(R.id.tvEpgStatus)
-        btnCheckUpdates = findViewById(R.id.btnCheckUpdates)
+        recyclerChannels = findViewById(R.id.recyclerChannels)
+        tvStatus = findViewById(R.id.tvStatus)
+        tvClock = findViewById(R.id.tvClock)
+        btnViewMode = findViewById(R.id.btnViewMode)
+        btnMenu = findViewById(R.id.btnMenu)
+        btnTabChannels = findViewById(R.id.btnTabChannels)
+        btnTabCategories = findViewById(R.id.btnTabCategories)
 
         playerContainer = findViewById(R.id.playerContainer)
         playerView = findViewById(R.id.playerView)
         topOverlay = findViewById(R.id.topOverlay)
         phoneSwitchOverlay = findViewById(R.id.phoneSwitchOverlay)
-        ivChannelLogo = findViewById(R.id.ivChannelLogo)
-        tvChannelTitle = findViewById(R.id.tvChannelTitle)
-        tvChannelEpg = findViewById(R.id.tvChannelEpg)
+        ivOverlayLogo = findViewById(R.id.ivOverlayLogo)
+        tvOverlayTitle = findViewById(R.id.tvOverlayTitle)
+        tvOverlayEpg = findViewById(R.id.tvOverlayEpg)
+        tvPlayerError = findViewById(R.id.tvPlayerError)
         btnPip = findViewById(R.id.btnPip)
         btnAspectRatio = findViewById(R.id.btnAspectRatio)
         btnExitFullscreen = findViewById(R.id.btnExitFullscreen)
         btnPrevChannel = findViewById(R.id.btnPrevChannel)
         btnNextChannel = findViewById(R.id.btnNextChannel)
-        btnRewind = findViewById(R.id.btnRewind)
-        btnForward = findViewById(R.id.btnForward)
 
         tvChannelDrawer = findViewById(R.id.tvChannelDrawer)
         rvTvDrawerChannels = findViewById(R.id.rvTvDrawerChannels)
@@ -179,13 +193,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun initCatalog() {
-        rvChannels.layoutManager = LinearLayoutManager(this)
+        recyclerChannels.layoutManager = LinearLayoutManager(this)
         val catalogAdapter = ChannelAdapter { index, _ ->
             openChannelFullscreen(index)
         }
-        rvChannels.adapter = catalogAdapter
+        recyclerChannels.adapter = catalogAdapter
 
-        // Подставьте ваш реальный источник плейлиста/каналов при необходимости
         if (allChannels.isEmpty()) {
             allChannels.addAll(
                 listOf(
@@ -195,7 +208,7 @@ class MainActivity : AppCompatActivity() {
             )
         }
         catalogAdapter.submitList(allChannels)
-        tvEpgStatus.text = "Каналов: ${allChannels.size}"
+        tvStatus.text = "Каналов: ${allChannels.size}"
     }
 
     private fun initTvDrawer() {
@@ -210,7 +223,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun bindControls() {
-        btnCheckUpdates.setOnClickListener {
+        btnMenu.setOnClickListener {
             checkUpdates(showNoUpdateToast = true)
         }
 
@@ -233,8 +246,6 @@ class MainActivity : AppCompatActivity() {
         btnExitFullscreen.setOnClickListener { exitFullscreenToList() }
         btnPrevChannel.setOnClickListener { switchChannel(-1) }
         btnNextChannel.setOnClickListener { switchChannel(1) }
-        btnRewind.setOnClickListener { seekBy(-10_000L) }
-        btnForward.setOnClickListener { seekBy(10_000L) }
 
         btnAspectRatio.setOnClickListener {
             isFillAspect = !isFillAspect
@@ -243,6 +254,7 @@ class MainActivity : AppCompatActivity() {
             } else {
                 AspectRatioFrameLayout.RESIZE_MODE_FIT
             }
+            btnAspectRatio.text = if (isFillAspect) "FILL" else "FIT"
             showPlayerOverlays(showPhoneControls = !isTelevision(this))
         }
 
@@ -255,6 +267,7 @@ class MainActivity : AppCompatActivity() {
 
         isFullscreenPlayer = true
         isTvDrawerOpen = false
+        tvPlayerError.visibility = View.GONE
         tvChannelDrawer.visibility = View.GONE
         catalogContainer.visibility = View.GONE
         playerContainer.visibility = View.VISIBLE
@@ -274,6 +287,7 @@ class MainActivity : AppCompatActivity() {
     private fun exitFullscreenToList() {
         isFullscreenPlayer = false
         isTvDrawerOpen = false
+        tvPlayerError.visibility = View.GONE
         tvChannelDrawer.visibility = View.GONE
         overlayHandler.removeCallbacks(overlayHideRunnable)
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -297,14 +311,15 @@ class MainActivity : AppCompatActivity() {
         currentIndex = index.mod(allChannels.size)
         val ch = allChannels[currentIndex]
 
-        tvChannelTitle.text = "${ch.number}. ${ch.name}"
-        tvChannelEpg.text = ch.epgTitle ?: "Программа отсутствует"
+        tvPlayerError.visibility = View.GONE
+        tvOverlayTitle.text = "${ch.number}. ${ch.name}"
+        tvOverlayEpg.text = ch.epgTitle ?: "Программа отсутствует"
 
         if (!ch.logo.isNullOrBlank()) {
-            ivChannelLogo.visibility = View.VISIBLE
-            ivChannelLogo.load(ch.logo) { crossfade(true) }
+            ivOverlayLogo.visibility = View.VISIBLE
+            ivOverlayLogo.load(ch.logo) { crossfade(true) }
         } else {
-            ivChannelLogo.visibility = View.GONE
+            ivOverlayLogo.visibility = View.GONE
         }
 
         if (ch.url.isNotBlank()) {
@@ -314,7 +329,6 @@ class MainActivity : AppCompatActivity() {
             player.play()
         }
 
-        // На ТВ — чистая верхняя полоса без кнопок; на телефоне — тоже без кнопок до тапа
         showPlayerOverlays(showPhoneControls = false)
     }
 
@@ -487,6 +501,13 @@ class MainActivity : AppCompatActivity() {
             isFullscreenPlayer -> exitFullscreenToList()
             else -> super.onBackPressed()
         }
+    }
+
+    private fun isAutoUpdateEnabledSafe(): Boolean = try {
+        val method = storage.javaClass.getMethod("isAutoUpdateEnabled")
+        method.invoke(storage) as? Boolean ?: false
+    } catch (_: Exception) {
+        false
     }
 
     private fun autoRefreshEpgIfNeeded() {
