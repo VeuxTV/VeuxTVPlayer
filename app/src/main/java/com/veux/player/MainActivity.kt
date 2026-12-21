@@ -34,6 +34,7 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -41,6 +42,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -69,9 +71,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -92,7 +97,10 @@ data class ChannelItem(
     val id: String,
     val number: Int,
     val name: String,
+    val group: String,
+    val logoUrl: String?,
     val streamUrl: String,
+    val headers: Map<String, String> = emptyMap(),
     val epg: List<EpgProgram> = emptyList()
 )
 
@@ -153,36 +161,121 @@ private fun VeuxPlayerScreen(
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
-    val channels = remember { sampleChannels() }
+    val prefs = remember { context.getSharedPreferences("veux_iptv_prefs", ComponentActivity.MODE_PRIVATE) }
+    var playlistUrl by remember {
+        mutableStateOf(prefs.getString("playlist_url", "https://iptv-org.github.io/iptv/index.m3u") ?: "")
+    }
+
+    val playlistLoader = remember { IptvPlaylistLoader(context) }
+    var allChannels by remember { mutableStateOf<List<ChannelItem>>(emptyList()) }
+    var selectedGroup by remember { mutableStateOf("Все") }
+    var searchQuery by remember { mutableStateOf("") }
+    var isLoadingPlaylist by remember { mutableStateOf(false) }
+    var playlistError by remember { mutableStateOf<String?>(null) }
+    var playbackError by remember { mutableStateOf<String?>(null) }
+
+    val groups = remember(allChannels) {
+        listOf("Все") + allChannels.map { it.group }.distinct()
+    }
+
+    val visibleChannels = remember(allChannels, selectedGroup, searchQuery) {
+        allChannels.filter { ch ->
+            val groupMatch = selectedGroup == "Все" || ch.group == selectedGroup
+            val queryMatch = searchQuery.isBlank() ||
+                ch.name.contains(searchQuery, ignoreCase = true) ||
+                ch.number.toString() == searchQuery.trim()
+            groupMatch && queryMatch
+        }
+    }
+
     var activeChannelIndex by remember { mutableIntStateOf(0) }
     var epgMode by remember { mutableStateOf(EpgMode.DAY) }
     var selectedProgram by remember { mutableStateOf<EpgProgram?>(null) }
 
     var showExitDialog by remember { mutableStateOf(false) }
     var showSettingsSheet by remember { mutableStateOf(false) }
+    var showPlaylistDialog by remember { mutableStateOf(false) }
     var updateInterval by remember { mutableStateOf(UpdaterPrefs.getInterval(context)) }
     var pendingRelease by remember { mutableStateOf<ReleaseInfo?>(null) }
 
     var isPlaying by remember { mutableStateOf(true) }
     var audioBadge by remember { mutableStateOf(AudioBadge("Stereo", 2, false)) }
 
-    val exoPlayer = remember {
-        ExoPlayer.Builder(context).build().apply {
-            playWhenReady = true
-        }
+    val httpDataSourceFactory = remember {
+        DefaultHttpDataSource.Factory()
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(10_000)
+            .setReadTimeoutMs(20_000)
     }
 
-    fun switchChannel(newIndex: Int) {
-        val wrapped = (newIndex + channels.size) % channels.size
-        activeChannelIndex = wrapped
-        val channel = channels[wrapped]
+    val exoPlayer = remember {
+        ExoPlayer.Builder(context)
+            .setMediaSourceFactory(DefaultMediaSourceFactory(httpDataSourceFactory))
+            .build()
+            .apply {
+                playWhenReady = true
+            }
+    }
+
+    fun playChannel(channel: ChannelItem) {
+        playbackError = null
+        val headers = if (channel.headers.isNotEmpty()) {
+            channel.headers
+        } else {
+            mapOf("User-Agent" to "VeuxPlayer/1.0 (Android)")
+        }
+        httpDataSourceFactory.setDefaultRequestProperties(headers)
         exoPlayer.setMediaItem(MediaItem.fromUri(channel.streamUrl))
         exoPlayer.prepare()
         exoPlayer.play()
     }
 
+    fun switchChannel(newIndex: Int) {
+        if (visibleChannels.isEmpty()) return
+        val wrapped = ((newIndex % visibleChannels.size) + visibleChannels.size) % visibleChannels.size
+        activeChannelIndex = wrapped
+        playChannel(visibleChannels[wrapped])
+    }
+
+    suspend fun loadPlaylist(url: String) {
+        val cleanUrl = url.trim()
+        if (cleanUrl.isBlank()) {
+            playlistError = "Укажите ссылку на M3U-плейлист"
+            return
+        }
+        isLoadingPlaylist = true
+        playlistError = null
+        prefs.edit().putString("playlist_url", cleanUrl).apply()
+        try {
+            val loaded = playlistLoader.loadFromUrl(cleanUrl, useCacheOnError = true)
+            val mapped = loaded.mapIndexed { idx, ch ->
+                ChannelItem(
+                    id = ch.id,
+                    number = if (ch.number > 0) ch.number else idx + 1,
+                    name = ch.name,
+                    group = ch.group.ifBlank { "Без группы" },
+                    logoUrl = ch.logoUrl,
+                    streamUrl = ch.streamUrl,
+                    headers = ch.headers
+                )
+            }
+            allChannels = mapped
+            selectedGroup = "Все"
+            activeChannelIndex = 0
+            if (mapped.isNotEmpty()) {
+                playChannel(mapped.first())
+            } else {
+                playlistError = "Плейлист пуст или не содержит потоков"
+            }
+        } catch (e: Exception) {
+            playlistError = e.message ?: "Ошибка загрузки плейлиста"
+        } finally {
+            isLoadingPlaylist = false
+        }
+    }
+
     LaunchedEffect(Unit) {
-        switchChannel(0)
+        loadPlaylist(playlistUrl)
         updater.checkForUpdate(force = false)
             .onSuccess { release -> pendingRelease = release }
     }
@@ -196,6 +289,10 @@ private fun VeuxPlayerScreen(
             override fun onTracksChanged(tracks: Tracks) {
                 audioBadge = detectAudioBadge(tracks)
             }
+
+            override fun onPlayerError(error: PlaybackException) {
+                playbackError = error.errorCodeName
+            }
         }
         exoPlayer.addListener(listener)
         onDispose {
@@ -208,15 +305,16 @@ private fun VeuxPlayerScreen(
         showExitDialog = true
     }
 
-    val currentChannel = channels[activeChannelIndex]
+    val currentChannel = visibleChannels.getOrNull(activeChannelIndex)
     val filteredEpg = remember(currentChannel, epgMode) {
+        val ch = currentChannel ?: return@remember emptyList()
         val now = System.currentTimeMillis()
         val windowMs = if (epgMode == EpgMode.DAY) {
             24L * 60L * 60L * 1000L
         } else {
             7L * 24L * 60L * 60L * 1000L
         }
-        currentChannel.epg.filter { it.endEpochMs >= now - 2 * 60 * 60 * 1000L && it.startEpochMs <= now + windowMs }
+        ch.epg.filter { it.endEpochMs >= now - 2 * 60 * 60 * 1000L && it.startEpochMs <= now + windowMs }
     }
 
     Scaffold(
@@ -228,13 +326,18 @@ private fun VeuxPlayerScreen(
                         Icon(Icons.Default.Tv, contentDescription = null)
                         Spacer(Modifier.width(8.dp))
                         Text(
-                            text = "${currentChannel.number}. ${currentChannel.name}",
+                            text = currentChannel?.let { "${it.number}.${it.name}" } ?: "VeuxPlayer IPTV",
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
                 },
                 actions = {
+                    AssistChip(
+                        onClick = { showPlaylistDialog = true },
+                        label = { Text("M3U") }
+                    )
+                    Spacer(Modifier.width(4.dp))
                     AssistChip(
                         onClick = {},
                         label = {
@@ -256,9 +359,9 @@ private fun VeuxPlayerScreen(
                 .fillMaxSize()
                 .padding(padding)
                 .padding(12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // Видеоокно + кастомные элементы управления
+            // Видеоокно + управление
             Card(modifier = Modifier.fillMaxWidth()) {
                 Column {
                     Box(
@@ -275,6 +378,19 @@ private fun VeuxPlayerScreen(
                             },
                             modifier = Modifier.fillMaxSize()
                         )
+                        if (isLoadingPlaylist) {
+                            CircularProgressIndicator(modifier = Modifier.align(Alignment.Center))
+                        }
+                        playbackError?.let { err ->
+                            Text(
+                                text = "Ошибка потока: $err",
+                                color = MaterialTheme.colorScheme.error,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier
+                                    .align(Alignment.BottomStart)
+                                    .padding(8.dp)
+                            )
+                        }
                     }
 
                     Row(
@@ -320,7 +436,7 @@ private fun VeuxPlayerScreen(
                         }
 
                         Text(
-                            text = "CH ${currentChannel.number}",
+                            text = currentChannel?.let { "CH ${it.number}" } ?: "${allChannels.size} ch",
                             style = MaterialTheme.typography.labelLarge,
                             modifier = Modifier.padding(end = 8.dp)
                         )
@@ -328,242 +444,50 @@ private fun VeuxPlayerScreen(
                 }
             }
 
-            // Быстрое переключение каналов
+            // Поиск по каналам
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                modifier = Modifier.fillMaxWidth(),
+                singleLine = true,
+                label = { Text("Поиск канала или номера") }
+            )
+
+            // Группы M3U (group-title)
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(channels.size) { index ->
-                    val ch = channels[index]
+                items(groups) { group ->
+                    FilterChip(
+                        selected = group == selectedGroup,
+                        onClick = {
+                            selectedGroup = group
+                            activeChannelIndex = 0
+                        },
+                        label = { Text(group) }
+                    )
+                }
+            }
+
+            // Список каналов выбранной группы
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(visibleChannels.size) { index ->
+                    val ch = visibleChannels[index]
                     FilterChip(
                         selected = index == activeChannelIndex,
                         onClick = { switchChannel(index) },
-                        label = { Text("${ch.number}. ${ch.name}") }
+                        label = { Text("${ch.number}.${ch.name}", maxLines = 1) }
                     )
                 }
+            }
+
+            playlistError?.let { err ->
+                Text(
+                    text = err,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall
+                )
             }
 
             // EPG: День / Неделя
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Text("Телепрограмма:", style = MaterialTheme.typography.titleMedium)
-                FilterChip(
-                    selected = epgMode == EpgMode.DAY,
-                    onClick = { epgMode = EpgMode.DAY },
-                    label = { Text("День") }
-                )
-                FilterChip(
-                    selected = epgMode == EpgMode.WEEK,
-                    onClick = { epgMode = EpgMode.WEEK },
-                    label = { Text("Неделя") }
-                )
-            }
-
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                items(filteredEpg, key = { it.id }) { program ->
-                    Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clickable { selectedProgram = program }
-                    ) {
-                        Column(modifier = Modifier.padding(12.dp)) {
-                            Text(
-                                text = "${formatTime(program.startEpochMs)} – ${formatTime(program.endEpochMs)}",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                            Text(
-                                text = program.title,
-                                style = MaterialTheme.typography.titleSmall,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            if (program.description.isNotBlank()) {
-                                Text(
-                                    text = program.description,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    maxLines = 2,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // Описание выбранной передачи EPG
-    selectedProgram?.let { program ->
-        AlertDialog(
-            onDismissRequest = { selectedProgram = null },
-            title = { Text(program.title) },
-            text = {
-                Column(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    Text(
-                        text = "${formatDateTime(program.startEpochMs)} – ${formatTime(program.endEpochMs)}",
-                        style = MaterialTheme.typography.labelMedium
-                    )
-                    Text(program.description.ifBlank { "Описание отсутствует." })
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { selectedProgram = null }) { Text("Закрыть") }
-            }
-        )
-    }
-
-    // Диалог подтверждения выхода
-    if (showExitDialog) {
-        AlertDialog(
-            onDismissRequest = { showExitDialog = false },
-            title = { Text("Выйти из VeuxPlayer?") },
-            text = { Text("Воспроизведение будет остановлено.") },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        showExitDialog = false
-                        onExitApp()
-                    }
-                ) { Text("Выйти") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showExitDialog = false }) { Text("Отмена") }
-            }
-        )
-    }
-
-    // Диалог доступного обновления
-    pendingRelease?.let { release ->
-        AlertDialog(
-            onDismissRequest = { pendingRelease = null },
-            title = { Text("Доступно обновление ${release.versionName}") },
-            text = { Text(release.changelog) },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        updater.enqueueDownload(release)
-                        pendingRelease = null
-                        scope.launch {
-                            snackbarHostState.showSnackbar("Загрузка обновления запущена")
-                        }
-                    }
-                ) { Text("Скачать") }
-            },
-            dismissButton = {
-                TextButton(onClick = { pendingRelease = null }) { Text("Позже") }
-            }
-        )
-    }
-
-    // Настройки автообновлений
-    if (showSettingsSheet) {
-        ModalBottomSheet(onDismissRequest = { showSettingsSheet = false }) {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Text("Период автообновлений", style = MaterialTheme.typography.titleMedium)
-                UpdateInterval.entries.forEach { interval ->
-                    FilterChip(
-                        selected = updateInterval == interval,
-                        onClick = {
-                            updateInterval = interval
-                            UpdaterPrefs.setInterval(context, interval)
-                        },
-                        label = { Text(interval.label) }
-                    )
-                }
-                OutlinedButton(
-                    onClick = {
-                        scope.launch {
-                            updater.checkForUpdate(force = true)
-                                .onSuccess { release ->
-                                    if (release != null) {
-                                        pendingRelease = release
-                                        showSettingsSheet = false
-                                    } else {
-                                        snackbarHostState.showSnackbar("Установлена актуальная версия")
-                                    }
-                                }
-                                .onFailure {
-                                    snackbarHostState.showSnackbar("Не удалось проверить обновления")
-                                }
-                        }
-                    },
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Text("Проверить сейчас")
-                }
-                Spacer(Modifier.height(12.dp))
-            }
-        }
-    }
-}
-
-private fun detectAudioBadge(tracks: Tracks): AudioBadge {
-    var maxChannels = 2
-    var mimeSample = ""
-
-    for (group in tracks.groups) {
-        if (group.type == C.TRACK_TYPE_AUDIO && group.isSelected) {
-            for (i in 0 until group.length) {
-                val format = group.getTrackFormat(i)
-                if (format.channelCount > maxChannels) {
-                    maxChannels = format.channelCount
-                }
-                mimeSample = format.sampleMimeType.orEmpty()
-            }
-        }
-    }
-
-    return when {
-        mimeSample.contains("eac3-joc", ignoreCase = true) -> AudioBadge("Atmos", maxChannels, true)
-        maxChannels >= 6 -> AudioBadge("Surround", maxChannels, true)
-        else -> AudioBadge("Stereo", 2, false)
-    }
-}
-
-private fun formatTime(epochMs: Long): String {
-    val formatter = DateTimeFormatter.ofPattern("HH:mm")
-    return Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()).format(formatter)
-}
-
-private fun formatDateTime(epochMs: Long): String {
-    val formatter = DateTimeFormatter.ofPattern("dd.MM HH:mm")
-    return Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()).format(formatter)
-}
-
-private fun sampleChannels(): List<ChannelItem> {
-    val now = System.currentTimeMillis()
-    val hour = 60L * 60L * 1000L
-    return listOf(
-        ChannelItem(
-            id = "ch1",
-            number = 1,
-            name = "FTA Demo 1",
-            streamUrl = "https://storage.googleapis.com/wvmedia/clear/h264/tears/tears.mpd",
-            epg = listOf(
-                EpgProgram("p1", "Утренний эфир", "Актуальные новости и обзоры.", now - hour, now + hour),
-                EpgProgram("p2", "Документальный цикл", "Выпуск о технологиях вещания.", now + hour, now + 3 * hour),
-                EpgProgram("p3", "Еженедельный дайджест", "Итоги недели в записи.", now + 48 * hour, now + 50 * hour)
-            )
-        ),
-        ChannelItem(
-            id = "ch2",
-            number = 2,
-            name = "FTA Demo 2",
-            streamUrl = "https://commondatastorage.googleapis.com/gtv-videos-bucket/sample/BigBuckBunny.mp4",
-            epg = listOf(
-                EpgProgram("p4", "Музыкальный час", "Открытый поток без кодирования.", now - 30 * 60_000L, now + 2 * hour)
-            )
-        )
-    )
-}
+                horizontalArrangement = Arrangement.spacedBy(8.dp
