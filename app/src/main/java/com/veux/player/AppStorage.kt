@@ -5,18 +5,6 @@ import android.content.SharedPreferences
 import org.json.JSONArray
 import org.json.JSONObject
 
-enum class ViewMode {
-    LIST,
-    TILE,
-    GRID
-}
-
-data class PlaylistEntry(
-    val id: String,
-    val name: String,
-    val url: String
-)
-
 class AppStorage(context: Context) {
 
     private val prefs: SharedPreferences =
