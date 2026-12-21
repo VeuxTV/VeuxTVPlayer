@@ -63,7 +63,7 @@ class ChannelAdapter(
         private val logoView: ImageView? = itemView.findViewById(android.R.id.icon)
 
         fun bind(item: TvChannelItem, isSelected: Boolean) {
-            titleView.text = "${item.number}. ${item.name}"
+            titleView.text = "${item.number}.${item.name}"
             subtitleView.text = item.epgTitle ?: "Программа отсутствует"
 
             titleView.setTextColor(if (isSelected) Color.WHITE else Color.parseColor("#D0D0D0"))
