@@ -1,5 +1,6 @@
 package com.veux.player
 
+import com.veuxplayer.app.R
 import android.app.AlertDialog
 import android.app.PictureInPictureParams
 import android.content.Context
