@@ -390,9 +390,9 @@ private fun VeuxPlayerScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12dp, vertical = 20dp),
+                        .padding(horizontal = 12.dp, vertical = 20.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (!currentChannel.logoUrl.isNullOrBlank()) {
                         AsyncImage(
@@ -450,10 +450,10 @@ private fun VeuxPlayerScreen(
                         .width(300.dp)
                         .align(Alignment.CenterStart)
                 ) {
-                    Column(modifier = Modifier.padding(12dp)) {
+                    Column(modifier = Modifier.padding(12.dp)) {
                         Text("Каналы в эфире", style = MaterialTheme.typography.titleMedium)
                         Spacer(Modifier.height(8.dp))
-                        LazyColumn(verticalArrangement = Arrangement.spacedBy(6dp)) {
+                        LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             itemsIndexed(visibleChannels) { index, ch ->
                                 Card(
                                     onClick = {
@@ -472,7 +472,7 @@ private fun VeuxPlayerScreen(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .padding(10dp),
+                                            .padding(10.dp),
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         Text("${ch.number}.", fontWeight = FontWeight.Bold)
@@ -496,7 +496,7 @@ private fun VeuxPlayerScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(10dp),
+                        .padding(10.dp),
                     horizontalArrangement = Arrangement.Center,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -526,7 +526,7 @@ private fun VeuxPlayerScreen(
                     color = MaterialTheme.colorScheme.errorContainer,
                     modifier = Modifier.align(Alignment.Center)
                 ) {
-                    Text("Ошибка потока: $err", modifier = Modifier.padding(14dp))
+                    Text("Ошибка потока: $err", modifier = Modifier.padding(14.dp))
                 }
             }
         }
@@ -575,8 +575,8 @@ private fun VeuxPlayerScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(padding)
-                .padding(horizontal = 10dp, vertical = 8dp),
-            verticalArrangement = Arrangement.spacedBy(8dp)
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 FilterChip(
@@ -623,8 +623,8 @@ private fun VeuxPlayerScreen(
             if (activeTab == CatalogTab.CATEGORIES) {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
-                    verticalArrangement = Arrangement.spacedBy(12dp),
-                    contentPadding = PaddingValues(bottom = 16dp)
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                    contentPadding = PaddingValues(bottom = 16.dp)
                 ) {
                     items(shelves.entries.toList(), key = { it.key }) { (groupName, channelsInGroup) ->
                         val filtered = if (searchQuery.isBlank()) channelsInGroup else {
@@ -635,7 +635,7 @@ private fun VeuxPlayerScreen(
                         }
                         if (filtered.isEmpty()) return@items
 
-                        Column(verticalArrangement = Arrangement.spacedBy(6dp)) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -649,7 +649,7 @@ private fun VeuxPlayerScreen(
                                     Text("Список каналов")
                                 }
                             }
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8dp)) {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 itemsIndexed(filtered) { _, ch ->
                                     ChannelShelfCard(
                                         channel = ch,
@@ -678,7 +678,7 @@ private fun VeuxPlayerScreen(
                 when (viewMode) {
                     ViewMode.LIST -> LazyColumn(
                         modifier = Modifier.fillMaxSize(),
-                        verticalArrangement = Arrangement.spacedBy(6dp)
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         itemsIndexed(visibleChannels, key = { _, ch -> ch.id }) { idx, ch ->
                             Card(
@@ -689,7 +689,7 @@ private fun VeuxPlayerScreen(
                                 modifier = Modifier.fillMaxWidth()
                             ) {
                                 Row(
-                                    modifier = Modifier.padding(10dp),
+                                    modifier = Modifier.padding(10.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     AsyncImage(
@@ -698,7 +698,7 @@ private fun VeuxPlayerScreen(
                                         contentScale = ContentScale.Fit,
                                         modifier = Modifier.size(44.dp)
                                     )
-                                    Spacer(Modifier.width(10dp))
+                                    Spacer(Modifier.width(10.dp))
                                     Column(modifier = Modifier.weight(1f)) {
                                         Text("${ch.number}. ${ch.name}", fontWeight = FontWeight.SemiBold, maxLines = 1)
                                         Text(ch.group, style = MaterialTheme.typography.bodySmall, maxLines = 1)
@@ -711,8 +711,8 @@ private fun VeuxPlayerScreen(
                     ViewMode.TILE, ViewMode.GRID -> LazyVerticalGrid(
                         columns = GridCells.Fixed(if (viewMode == ViewMode.TILE) 2 else 3),
                         modifier = Modifier.fillMaxSize(),
-                        horizontalArrangement = Arrangement.spacedBy(8dp),
-                        verticalArrangement = Arrangement.spacedBy(8dp)
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         itemsIndexed(visibleChannels, key = { _, ch -> ch.id }) { idx, ch ->
                             ChannelShelfCard(
@@ -862,7 +862,7 @@ private fun ChannelShelfCard(
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(10dp)
+                        .padding(10.dp)
                 )
                 if (currentProgram != null) {
                     LinearProgressIndicator(
@@ -879,14 +879,14 @@ private fun ChannelShelfCard(
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
                 fontWeight = FontWeight.SemiBold,
-                modifier = Modifier.padding(horizontal = 8dp, vertical = 4dp)
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
             )
             Text(
                 text = currentProgram?.title ?: channel.group,
                 style = MaterialTheme.typography.bodySmall,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                modifier = Modifier.padding(start = 8dp, end = 8dp, bottom = 8dp)
+                modifier = Modifier.padding(start = 8.dp, end = 8.dp, bottom = 8.dp)
             )
         }
     }
