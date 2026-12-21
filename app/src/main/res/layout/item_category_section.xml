@@ -10,7 +10,9 @@
         android:layout_height="wrap_content"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingHorizontal="4dp"
+        android:paddingLeft="4dp"
+        android:paddingTop="4dp"
+        android:paddingRight="4dp"
         android:paddingBottom="6dp">
 
         <TextView
@@ -28,9 +30,11 @@
             android:id="@+id/btnCategoryChannelList"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:background="?android:attr/selectableItemBackground"
-            android:paddingHorizontal="8dp"
-            android:paddingVertical="4dp"
+            android:background="?attr/selectableItemBackground"
+            android:paddingLeft="8dp"
+            android:paddingTop="4dp"
+            android:paddingRight="8dp"
+            android:paddingBottom="4dp"
             android:text="Список каналов"
             android:textColor="#60A5FA"
             android:textSize="13sp"
