@@ -1,6 +1,5 @@
 package com.veuxplayer.app
 
-import com.veuxplayer.app.IptvPlaylistLoader
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
