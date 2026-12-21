@@ -1,4 +1,4 @@
-package com.veux.player
+package com.veuxplayer.app
 
 import android.content.Context
 import kotlinx.coroutines.Dispatchers
