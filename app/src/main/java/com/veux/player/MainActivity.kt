@@ -243,8 +243,9 @@ class MainActivity : AppCompatActivity() {
         ivOverlayLogo = findViewById(R.id.ivOverlayLogo)
         tvOverlayTitle = findViewById(R.id.tvOverlayTitle)
         tvOverlayEpg = findViewById(R.id.tvOverlayEpg)
-        tvOverlayClock = findViewById(resources.getIdentifier("tvOverlayClock", "id", packageName))
-            .takeIf { it != 0 }?.let { findViewById(it) }
+        val overlayClockId = resources.getIdentifier("tvOverlayClock", "id", packageName)
+        tvOverlayClock = if (overlayClockId != 0) findViewById<TextView>(overlayClockId) else null
+
         tvStatus = findViewById(R.id.tvStatus)
         tvClock = findViewById(R.id.tvClock)
         btnViewMode = findViewById(R.id.btnViewMode)
