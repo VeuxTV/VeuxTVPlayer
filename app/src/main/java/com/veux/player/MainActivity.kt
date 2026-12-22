@@ -14,6 +14,7 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
+import android.widget.EditText
 import android.widget.ImageButton
 import android.widget.ImageView
 import android.widget.PopupMenu
@@ -45,6 +46,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var storage: AppStorage
     private lateinit var player: ExoPlayer
+    private lateinit var catalogAdapter: ChannelAdapter
 
     private lateinit var catalogContainer: View
     private lateinit var recyclerChannels: RecyclerView
@@ -74,11 +76,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var drawerAdapter: ChannelAdapter
 
     private val allChannels = mutableListOf<TvChannelItem>()
+    private var displayedChannels: List<TvChannelItem> = emptyList()
     private var currentIndex: Int = 0
     private var activeDrawerIndex: Int = -1
     private var isFullscreenPlayer: Boolean = false
     private var isTvDrawerOpen: Boolean = false
     private var isFillAspect: Boolean = false
+    private var isCategoriesTab: Boolean = false
+    private var isCompactListMode: Boolean = false
     private var isUpdateDialogShowing: Boolean = false
     private var epgRefreshJob: Job? = null
     private var updateCheckJob: Job? = null
@@ -127,6 +132,8 @@ class MainActivity : AppCompatActivity() {
             currentIndex = savedInstanceState.getInt(STATE_CURRENT_INDEX, 0)
             isFullscreenPlayer = savedInstanceState.getBoolean(STATE_IS_FULLSCREEN, false)
             isFillAspect = savedInstanceState.getBoolean(STATE_IS_FILL_ASPECT, false)
+            isCategoriesTab = savedInstanceState.getBoolean(STATE_IS_CATEGORIES_TAB, false)
+            isCompactListMode = savedInstanceState.getBoolean(STATE_IS_COMPACT_MODE, false)
         }
 
         storage = AppStorage(this)
@@ -143,6 +150,8 @@ class MainActivity : AppCompatActivity() {
             AspectRatioFrameLayout.RESIZE_MODE_FIT
         }
         btnAspectRatio.text = if (isFillAspect) "FILL" else "FIT"
+        btnViewMode.text = if (isCompactListMode) "КОМПАКТ" else "СПИСОК"
+        updateTabButtonsState()
 
         if (isFullscreenPlayer && allChannels.isNotEmpty()) {
             openChannelFullscreen(currentIndex)
@@ -156,6 +165,8 @@ class MainActivity : AppCompatActivity() {
         outState.putInt(STATE_CURRENT_INDEX, currentIndex)
         outState.putBoolean(STATE_IS_FULLSCREEN, isFullscreenPlayer)
         outState.putBoolean(STATE_IS_FILL_ASPECT, isFillAspect)
+        outState.putBoolean(STATE_IS_CATEGORIES_TAB, isCategoriesTab)
+        outState.putBoolean(STATE_IS_COMPACT_MODE, isCompactListMode)
     }
 
     override fun onStart() {
@@ -244,8 +255,11 @@ class MainActivity : AppCompatActivity() {
 
     private fun initCatalog() {
         recyclerChannels.layoutManager = LinearLayoutManager(this)
-        val catalogAdapter = ChannelAdapter { index, _ ->
-            openChannelFullscreen(index)
+        catalogAdapter = ChannelAdapter { _, item ->
+            val globalIndex = allChannels.indexOfFirst {
+                it.number == item.number && it.name == item.name && it.url == item.url
+            }
+            openChannelFullscreen(if (globalIndex >= 0) globalIndex else 0)
         }
         recyclerChannels.adapter = catalogAdapter
 
@@ -257,8 +271,7 @@ class MainActivity : AppCompatActivity() {
                 )
             )
         }
-        catalogAdapter.submitList(allChannels)
-        tvStatus.text = "Каналов: ${allChannels.size}"
+        applyCatalogFilter()
     }
 
     private fun initTvDrawer() {
@@ -273,8 +286,28 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun bindControls() {
-        btnMenu.setOnClickListener { anchor ->
-            showHeaderMenu(anchor)
+        btnMenu.setOnClickListener { anchor -> showHeaderMenu(anchor) }
+
+        btnTabChannels.setOnClickListener {
+            if (isCategoriesTab) {
+                isCategoriesTab = false
+                updateTabButtonsState()
+                applyCatalogFilter()
+            }
+        }
+
+        btnTabCategories.setOnClickListener {
+            if (!isCategoriesTab) {
+                isCategoriesTab = true
+                updateTabButtonsState()
+                applyCatalogFilter()
+            }
+        }
+
+        btnViewMode.setOnClickListener {
+            isCompactListMode = !isCompactListMode
+            btnViewMode.text = if (isCompactListMode) "КОМПАКТ" else "СПИСОК"
+            applyCatalogFilter()
         }
 
         playerContainer.setOnClickListener {
@@ -311,17 +344,69 @@ class MainActivity : AppCompatActivity() {
         btnPip.setOnClickListener { enterPipIfSupported() }
     }
 
+    private fun updateTabButtonsState() {
+        btnTabChannels.isSelected = !isCategoriesTab
+        btnTabCategories.isSelected = isCategoriesTab
+    }
+
     private fun showHeaderMenu(anchor: View) {
         val popup = PopupMenu(this, anchor)
-        popup.menu.add(0, 1, 0, "Проверить обновления")
-        popup.menu.add(0, 2, 1, "О приложении")
+        val autoUpdateEnabled = isAutoUpdateEnabledSafe()
+
+        popup.menu.add(0, MENU_LOAD_PLAYLIST, 0, "Загрузить плейлист")
+        popup.menu.add(0, MENU_REFRESH_EPG, 1, "Обновить EPG")
+        popup.menu.add(
+            0,
+            MENU_TOGGLE_TAB,
+            2,
+            if (isCategoriesTab) "Вкладка: Каналы" else "Вкладка: Категории"
+        )
+        popup.menu.add(
+            0,
+            MENU_TOGGLE_VIEW_MODE,
+            3,
+            if (isCompactListMode) "Вид: Обычный список" else "Вид: Компактный"
+        )
+        popup.menu.add(
+            0,
+            MENU_TOGGLE_AUTO_UPDATE,
+            4,
+            if (autoUpdateEnabled) "Автопроверка обновлений: ВКЛ" else "Автопроверка обновлений: ВЫКЛ"
+        )
+        popup.menu.add(0, MENU_CHECK_UPDATE, 5, "Проверить обновления")
+        popup.menu.add(0, MENU_ABOUT, 6, "О приложении")
+
         popup.setOnMenuItemClickListener { item ->
             when (item.itemId) {
-                1 -> {
+                MENU_LOAD_PLAYLIST -> {
+                    showPlaylistUrlDialog()
+                    true
+                }
+                MENU_REFRESH_EPG -> {
+                    refreshEpgManual()
+                    true
+                }
+                MENU_TOGGLE_TAB -> {
+                    isCategoriesTab = !isCategoriesTab
+                    updateTabButtonsState()
+                    applyCatalogFilter()
+                    true
+                }
+                MENU_TOGGLE_VIEW_MODE -> {
+                    isCompactListMode = !isCompactListMode
+                    btnViewMode.text = if (isCompactListMode) "КОМПАКТ" else "СПИСОК"
+                    applyCatalogFilter()
+                    true
+                }
+                MENU_TOGGLE_AUTO_UPDATE -> {
+                    setAutoUpdateEnabledSafe(!autoUpdateEnabled)
+                    true
+                }
+                MENU_CHECK_UPDATE -> {
                     checkUpdates(showNoUpdateToast = true)
                     true
                 }
-                2 -> {
+                MENU_ABOUT -> {
                     AlertDialog.Builder(this)
                         .setTitle("VeuxPlayer")
                         .setMessage("Пакет: $packageName\nМанифест: ${storage.getUpdateManifestUrl()}")
@@ -333,6 +418,57 @@ class MainActivity : AppCompatActivity() {
             }
         }
         popup.show()
+    }
+
+    private fun showPlaylistUrlDialog() {
+        val input = EditText(this).apply {
+            hint = "https://.../playlist.m3u"
+            setText(getPlaylistUrlSafe())
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Загрузить плейлист")
+            .setView(input)
+            .setNegativeButton("Отмена", null)
+            .setPositiveButton("Загрузить") { _, _ ->
+                val url = input.text?.toString()?.trim().orEmpty()
+                if (url.isEmpty()) {
+                    Toast.makeText(this, "Укажите ссылку на плейлист", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                savePlaylistUrlSafe(url)
+                tvStatus.text = "Загрузка плейлиста..."
+                lifecycleScope.launch {
+                    // Подключите сюда загрузку M3U/JSON из storage или сети и обновите allChannels
+                    applyCatalogFilter()
+                    drawerAdapter.submitList(allChannels)
+                    Toast.makeText(this@MainActivity, "Ссылка плейлиста сохранена", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .show()
+    }
+
+    private fun refreshEpgManual() {
+        if (epgRefreshJob?.isActive == true) return
+        tvStatus.text = "Обновление EPG..."
+        epgRefreshJob = lifecycleScope.launch {
+            autoRefreshEpgIfNeeded()
+            applyCatalogFilter()
+            Toast.makeText(this@MainActivity, "EPG обновлён", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun applyCatalogFilter() {
+        displayedChannels = if (isCategoriesTab) {
+            allChannels.distinctBy { it.groupTitle ?: it.name }
+        } else {
+            allChannels.toList()
+        }
+        catalogAdapter.submitList(displayedChannels)
+        tvStatus.text = if (isCategoriesTab) {
+            "Категорий: ${displayedChannels.size}"
+        } else {
+            "Каналов: ${allChannels.size}"
+        }
     }
 
     private fun openChannelFullscreen(index: Int) {
@@ -581,7 +717,45 @@ class MainActivity : AppCompatActivity() {
         val method = storage.javaClass.getMethod("isAutoUpdateEnabled")
         method.invoke(storage) as? Boolean ?: false
     } catch (_: Exception) {
-        false
+        getSharedPreferences("veux_prefs", Context.MODE_PRIVATE)
+            .getBoolean("auto_update_enabled", false)
+    }
+
+    private fun setAutoUpdateEnabledSafe(enabled: Boolean) {
+        try {
+            val method = storage.javaClass.getMethod("setAutoUpdateEnabled", Boolean::class.javaPrimitiveType)
+            method.invoke(storage, enabled)
+        } catch (_: Exception) {
+            getSharedPreferences("veux_prefs", Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean("auto_update_enabled", enabled)
+                .apply()
+        }
+        Toast.makeText(
+            this,
+            if (enabled) "Автопроверка обновлений включена" else "Автопроверка обновлений выключена",
+            Toast.LENGTH_SHORT
+        ).show()
+    }
+
+    private fun getPlaylistUrlSafe(): String = try {
+        val method = storage.javaClass.getMethod("getPlaylistUrl")
+        method.invoke(storage) as? String ?: ""
+    } catch (_: Exception) {
+        getSharedPreferences("veux_prefs", Context.MODE_PRIVATE)
+            .getString("playlist_url", "") ?: ""
+    }
+
+    private fun savePlaylistUrlSafe(url: String) {
+        try {
+            val method = storage.javaClass.getMethod("setPlaylistUrl", String::class.java)
+            method.invoke(storage, url)
+        } catch (_: Exception) {
+            getSharedPreferences("veux_prefs", Context.MODE_PRIVATE)
+                .edit()
+                .putString("playlist_url", url)
+                .apply()
+        }
     }
 
     private fun autoRefreshEpgIfNeeded() {
@@ -682,5 +856,15 @@ class MainActivity : AppCompatActivity() {
         private const val STATE_CURRENT_INDEX = "state_current_index"
         private const val STATE_IS_FULLSCREEN = "state_is_fullscreen"
         private const val STATE_IS_FILL_ASPECT = "state_is_fill_aspect"
+        private const val STATE_IS_CATEGORIES_TAB = "state_is_categories_tab"
+        private const val STATE_IS_COMPACT_MODE = "state_is_compact_mode"
+
+        private const val MENU_LOAD_PLAYLIST = 101
+        private const val MENU_REFRESH_EPG = 102
+        private const val MENU_TOGGLE_TAB = 103
+        private const val MENU_TOGGLE_VIEW_MODE = 104
+        private const val MENU_TOGGLE_AUTO_UPDATE = 105
+        private const val MENU_CHECK_UPDATE = 106
+        private const val MENU_ABOUT = 107
     }
 }
