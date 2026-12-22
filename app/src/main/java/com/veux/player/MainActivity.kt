@@ -16,10 +16,12 @@ import android.view.WindowManager
 import android.widget.Button
 import android.widget.ImageButton
 import android.widget.ImageView
+import android.widget.PopupMenu
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -35,6 +37,9 @@ import androidx.recyclerview.widget.RecyclerView
 import coil.load
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class MainActivity : AppCompatActivity() {
 
@@ -74,6 +79,7 @@ class MainActivity : AppCompatActivity() {
     private var isFullscreenPlayer: Boolean = false
     private var isTvDrawerOpen: Boolean = false
     private var isFillAspect: Boolean = false
+    private var isUpdateDialogShowing: Boolean = false
     private var epgRefreshJob: Job? = null
     private var updateCheckJob: Job? = null
 
@@ -81,6 +87,16 @@ class MainActivity : AppCompatActivity() {
     private val overlayHideRunnable = Runnable {
         if (!isTvDrawerOpen) {
             hidePlayerOverlays()
+        }
+    }
+
+    private val clockFormatter = SimpleDateFormat("HH:mm", Locale.getDefault())
+    private val clockRunnable = object : Runnable {
+        override fun run() {
+            if (!isFinishing && !isDestroyed) {
+                tvClock.text = clockFormatter.format(Date())
+                overlayHandler.postDelayed(this, 30_000L)
+            }
         }
     }
 
@@ -107,20 +123,45 @@ class MainActivity : AppCompatActivity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
+        if (savedInstanceState != null) {
+            currentIndex = savedInstanceState.getInt(STATE_CURRENT_INDEX, 0)
+            isFullscreenPlayer = savedInstanceState.getBoolean(STATE_IS_FULLSCREEN, false)
+            isFillAspect = savedInstanceState.getBoolean(STATE_IS_FILL_ASPECT, false)
+        }
+
         storage = AppStorage(this)
         bindViews()
+        applySystemBarInsets()
         initPlayer()
         initCatalog()
         initTvDrawer()
         bindControls()
 
-        if (isAutoUpdateEnabledSafe()) {
+        playerView.resizeMode = if (isFillAspect) {
+            AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+        } else {
+            AspectRatioFrameLayout.RESIZE_MODE_FIT
+        }
+        btnAspectRatio.text = if (isFillAspect) "FILL" else "FIT"
+
+        if (isFullscreenPlayer && allChannels.isNotEmpty()) {
+            openChannelFullscreen(currentIndex)
+        } else if (isAutoUpdateEnabledSafe()) {
             checkUpdates(showNoUpdateToast = false)
         }
     }
 
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putInt(STATE_CURRENT_INDEX, currentIndex)
+        outState.putBoolean(STATE_IS_FULLSCREEN, isFullscreenPlayer)
+        outState.putBoolean(STATE_IS_FILL_ASPECT, isFillAspect)
+    }
+
     override fun onStart() {
         super.onStart()
+        overlayHandler.removeCallbacks(clockRunnable)
+        overlayHandler.post(clockRunnable)
         if (::player.isInitialized && isFullscreenPlayer) {
             player.playWhenReady = true
         }
@@ -129,6 +170,7 @@ class MainActivity : AppCompatActivity() {
     override fun onStop() {
         super.onStop()
         overlayHandler.removeCallbacks(overlayHideRunnable)
+        overlayHandler.removeCallbacks(clockRunnable)
         if (::player.isInitialized && !isInPipMode()) {
             player.pause()
         }
@@ -184,6 +226,14 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun applySystemBarInsets() {
+        ViewCompat.setOnApplyWindowInsetsListener(catalogContainer) { view, insets ->
+            val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
+            view.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+            insets
+        }
+    }
+
     private fun initPlayer() {
         player = ExoPlayer.Builder(this).build().apply {
             addListener(playerListener)
@@ -223,8 +273,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun bindControls() {
-        btnMenu.setOnClickListener {
-            checkUpdates(showNoUpdateToast = true)
+        btnMenu.setOnClickListener { anchor ->
+            showHeaderMenu(anchor)
         }
 
         playerContainer.setOnClickListener {
@@ -259,6 +309,30 @@ class MainActivity : AppCompatActivity() {
         }
 
         btnPip.setOnClickListener { enterPipIfSupported() }
+    }
+
+    private fun showHeaderMenu(anchor: View) {
+        val popup = PopupMenu(this, anchor)
+        popup.menu.add(0, 1, 0, "Проверить обновления")
+        popup.menu.add(0, 2, 1, "О приложении")
+        popup.setOnMenuItemClickListener { item ->
+            when (item.itemId) {
+                1 -> {
+                    checkUpdates(showNoUpdateToast = true)
+                    true
+                }
+                2 -> {
+                    AlertDialog.Builder(this)
+                        .setTitle("VeuxPlayer")
+                        .setMessage("Пакет: $packageName\nМанифест: ${storage.getUpdateManifestUrl()}")
+                        .setPositiveButton("Закрыть", null)
+                        .show()
+                    true
+                }
+                else -> false
+            }
+        }
+        popup.show()
     }
 
     private fun openChannelFullscreen(index: Int) {
@@ -518,6 +592,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun checkUpdates(showNoUpdateToast: Boolean) {
+        if (isUpdateDialogShowing) return
         updateCheckJob?.cancel()
         updateCheckJob = lifecycleScope.launch {
             UpdateManager.checkForUpdate(this@MainActivity, storage.getUpdateManifestUrl())
@@ -545,6 +620,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showUpdateDialog(info: AppUpdateInfo) {
+        if (isUpdateDialogShowing || isFinishing || isDestroyed) return
+        isUpdateDialogShowing = true
         AlertDialog.Builder(this)
             .setTitle("Доступно обновление ${info.versionName}")
             .setMessage(UpdateManager.formatChangelogForDialog(info))
@@ -553,6 +630,9 @@ class MainActivity : AppCompatActivity() {
                 UpdateManager.downloadAndInstallApk(this, info) { status ->
                     Toast.makeText(this, status, Toast.LENGTH_SHORT).show()
                 }
+            }
+            .setOnDismissListener {
+                isUpdateDialogShowing = false
             }
             .show()
     }
@@ -596,5 +676,11 @@ class MainActivity : AppCompatActivity() {
     private fun isTelevision(context: Context): Boolean {
         val uiMode = context.getSystemService(Context.UI_MODE_SERVICE) as UiModeManager
         return uiMode.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION
+    }
+
+    companion object {
+        private const val STATE_CURRENT_INDEX = "state_current_index"
+        private const val STATE_IS_FULLSCREEN = "state_is_fullscreen"
+        private const val STATE_IS_FILL_ASPECT = "state_is_fill_aspect"
     }
 }
