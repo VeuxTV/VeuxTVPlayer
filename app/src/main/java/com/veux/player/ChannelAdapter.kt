@@ -1,90 +1,146 @@
 package com.veux.player
 
 import android.graphics.Color
+import android.view.Gravity
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
 import coil.load
 
-data class TvChannelItem(
-    val number: Int,
-    val name: String,
-    val url: String,
-    val logo: String? = null,
-    val group: String? = null,
-    val epgTitle: String? = null
-)
-
 class ChannelAdapter(
-    private val onChannelClick: (Int, TvChannelItem) -> Unit
+    private val onClick: (index: Int, item: TvChannelItem) -> Unit,
+    private val onLongClick: ((index: Int, item: TvChannelItem) -> Unit)? = null
 ) : RecyclerView.Adapter<ChannelAdapter.ChannelViewHolder>() {
 
     private val items = mutableListOf<TvChannelItem>()
-    var activeIndex: Int = -1
-        private set
+    private var activeIndex: Int = -1
 
     fun submitList(newItems: List<TvChannelItem>) {
         items.clear()
         items.addAll(newItems)
+        if (activeIndex >= items.size) {
+            activeIndex = -1
+        }
         notifyDataSetChanged()
     }
 
     fun setActiveIndex(index: Int) {
-        val old = activeIndex
+        val prev = activeIndex
         activeIndex = index
-        if (old in items.indices) notifyItemChanged(old)
-        if (activeIndex in items.indices) notifyItemChanged(activeIndex)
+        if (prev in items.indices) notifyItemChanged(prev)
+        if (index in items.indices) notifyItemChanged(index)
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): ChannelViewHolder {
-        val view = LayoutInflater.from(parent.context)
-            .inflate(android.R.layout.simple_list_item_2, parent, false)
-        return ChannelViewHolder(view)
+        val context = parent.context
+        val density = context.resources.displayMetrics.density
+        val padH = (12 * density).toInt()
+        val padV = (10 * density).toInt()
+
+        val row = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = RecyclerView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            setPadding(padH, padV, padH, padV)
+            isFocusable = true
+            isFocusableInTouchMode = true
+            isLongClickable = true
+        }
+
+        val logo = ImageView(context).apply {
+            id = View.generateViewId()
+            val size = (40 * density).toInt()
+            layoutParams = LinearLayout.LayoutParams(size, size).apply {
+                marginEnd = (10 * density).toInt()
+            }
+            scaleType = ImageView.ScaleType.fitCenter
+        }
+
+        val textCol = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        val title = TextView(context).apply {
+            id = View.generateViewId()
+            setTextColor(Color.WHITE)
+            textSize = 15f
+            maxLines = 1
+        }
+
+        val epg = TextView(context).apply {
+            id = View.generateViewId()
+            setTextColor(Color.parseColor("#9CA3AF"))
+            textSize = 12f
+            maxLines = 1
+        }
+
+        textCol.addView(title)
+        textCol.addView(epg)
+        row.addView(logo)
+        row.addView(textCol)
+
+        return ChannelViewHolder(row, logo, title, epg)
     }
 
     override fun onBindViewHolder(holder: ChannelViewHolder, position: Int) {
         val item = items[position]
-        val isSelected = position == activeIndex
-        holder.bind(item, isSelected)
-        holder.itemView.setOnClickListener {
-            setActiveIndex(position)
-            onChannelClick(position, item)
-        }
+        holder.bind(item, position, position == activeIndex)
     }
 
     override fun getItemCount(): Int = items.size
 
-    class ChannelViewHolder(itemView: View) : RecyclerView.ViewHolder(itemView) {
-        private val titleView: TextView = itemView.findViewById(android.R.id.text1)
-        private val subtitleView: TextView = itemView.findViewById(android.R.id.text2)
-        private val logoView: ImageView? = itemView.findViewById(android.R.id.icon)
+    inner class ChannelViewHolder(
+        itemView: View,
+        private val ivLogo: ImageView,
+        private val tvTitle: TextView,
+        private val tvEpg: TextView
+    ) : RecyclerView.ViewHolder(itemView) {
 
-        fun bind(item: TvChannelItem, isSelected: Boolean) {
-            titleView.text = "${item.number}.${item.name}"
-            subtitleView.text = item.epgTitle ?: "Программа отсутствует"
+        fun bind(item: TvChannelItem, position: Int, isActive: Boolean) {
+            tvTitle.text = "${item.number}. ${item.name}"
+            tvEpg.text = item.epgTitle ?: "Программа отсутствует"
 
-            titleView.setTextColor(if (isSelected) Color.WHITE else Color.parseColor("#D0D0D0"))
-            subtitleView.setTextColor(if (isSelected) Color.parseColor("#A5F3FC") else Color.parseColor("#9E9E9E"))
+            if (!item.logo.isNullOrBlank()) {
+                ivLogo.visibility = View.VISIBLE
+                ivLogo.load(item.logo) { crossfade(true) }
+            } else {
+                ivLogo.visibility = View.GONE
+            }
 
+            itemView.isSelected = isActive
             itemView.setBackgroundColor(
-                if (isSelected) Color.parseColor("#3338BDF8") else Color.TRANSPARENT
+                if (isActive) Color.parseColor("#333B82F6") else Color.TRANSPARENT
             )
-            itemView.isSelected = isSelected
-            itemView.isFocusable = true
-            itemView.isFocusableInTouchMode = true
 
-            logoView?.let { img ->
-                if (!item.logo.isNullOrBlank()) {
-                    img.visibility = View.VISIBLE
-                    img.load(item.logo) {
-                        crossfade(true)
+            itemView.setOnFocusChangeListener { v, hasFocus ->
+                v.setBackgroundColor(
+                    when {
+                        hasFocus -> Color.parseColor("#662563EB")
+                        isActive -> Color.parseColor("#333B82F6")
+                        else -> Color.TRANSPARENT
                     }
-                } else {
-                    img.visibility = View.GONE
-                }
+                )
+            }
+
+            itemView.setOnClickListener {
+                val idx = bindingAdapterPosition.takeIf { it != RecyclerView.NO_POSITION } ?: position
+                items.getOrNull(idx)?.let { onClick(idx, it) }
+            }
+
+            itemView.setOnLongClickListener {
+                val idx = bindingAdapterPosition.takeIf { it != RecyclerView.NO_POSITION } ?: position
+                val current = items.getOrNull(idx) ?: return@setOnLongClickListener false
+                val handler = onLongClick ?: return@setOnLongClickListener false
+                handler(idx, current)
+                true
             }
         }
     }
