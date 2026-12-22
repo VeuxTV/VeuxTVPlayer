@@ -224,6 +224,17 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applyStatusBarPadding()
+        updateClock()
+        if (isInPipMode()) {
+            hidePlayerOverlays()
+        } else if (isFullscreenPlayer && topOverlay.visibility == View.VISIBLE) {
+            showPlayerOverlays(zapOnly = isZapOverlayOnly)
+        }
+    }
+
     private fun registerDownloadReceiver() {
         if (isDownloadReceiverRegistered) return
         val filter = IntentFilter(DownloadManager.ACTION_DOWNLOAD_COMPLETE)
@@ -733,6 +744,15 @@ class MainActivity : AppCompatActivity() {
         ).show()
     }
 
+    private fun setOverlayButtonState(button: Button, enabled: Boolean) {
+        button.isEnabled = enabled
+        button.isFocusable = enabled
+        button.isFocusableInTouchMode = enabled
+        if (!enabled) {
+            button.clearFocus()
+        }
+    }
+
     private fun showPlayerOverlays(zapOnly: Boolean = false) {
         if (isInPipMode()) return
         isZapOverlayOnly = zapOnly
@@ -740,15 +760,20 @@ class MainActivity : AppCompatActivity() {
         topOverlay.visibility = View.VISIBLE
 
         val hideRightButtons = zapOnly || isTelevision(this)
-        btnPip.visibility = if (hideRightButtons || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) View.GONE else View.VISIBLE
+        val showPip = !hideRightButtons && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+
+        btnPip.visibility = if (showPip) View.VISIBLE else View.GONE
         btnAspectRatio.visibility = if (hideRightButtons) View.GONE else View.VISIBLE
         btnExitFullscreen.visibility = if (hideRightButtons) View.GONE else View.VISIBLE
 
-        if (!isTelevision(this) && !zapOnly) {
-            phoneSwitchOverlay.visibility = View.VISIBLE
-        } else {
-            phoneSwitchOverlay.visibility = View.GONE
-        }
+        setOverlayButtonState(btnPip, showPip)
+        setOverlayButtonState(btnAspectRatio, !hideRightButtons)
+        setOverlayButtonState(btnExitFullscreen, !hideRightButtons)
+
+        val showPhoneSwitch = !isTelevision(this) && !zapOnly
+        phoneSwitchOverlay.visibility = if (showPhoneSwitch) View.VISIBLE else View.GONE
+        setOverlayButtonState(btnPrevChannel, showPhoneSwitch)
+        setOverlayButtonState(btnNextChannel, showPhoneSwitch)
 
         if (!hideRightButtons) {
             updatePipButtonLabel()
@@ -756,7 +781,7 @@ class MainActivity : AppCompatActivity() {
             btnAspectRatio.bringToFront()
             btnExitFullscreen.bringToFront()
         }
-        if (phoneSwitchOverlay.visibility == View.VISIBLE) {
+        if (showPhoneSwitch) {
             btnPrevChannel.bringToFront()
             btnNextChannel.bringToFront()
         }
@@ -768,6 +793,11 @@ class MainActivity : AppCompatActivity() {
         isZapOverlayOnly = false
         topOverlay.visibility = View.GONE
         phoneSwitchOverlay.visibility = View.GONE
+        setOverlayButtonState(btnPip, false)
+        setOverlayButtonState(btnAspectRatio, false)
+        setOverlayButtonState(btnExitFullscreen, false)
+        setOverlayButtonState(btnPrevChannel, false)
+        setOverlayButtonState(btnNextChannel, false)
     }
 
     private fun isInPipMode(): Boolean =
@@ -1420,6 +1450,7 @@ class MainActivity : AppCompatActivity() {
                         KeyEvent.KEYCODE_DPAD_CENTER,
                         KeyEvent.KEYCODE_ENTER,
                         KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                            if (allChannels.isEmpty()) return true
                             val target = drawerSelectedIndex.mod(allChannels.size)
                             val channel = allChannels.getOrNull(target)
                             val now = SystemClock.elapsedRealtime()
@@ -1488,3 +1519,4 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 }
+```[cite: 7, 8, 11]
