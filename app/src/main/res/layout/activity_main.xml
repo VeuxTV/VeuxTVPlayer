@@ -45,6 +45,8 @@
                 android:id="@+id/btnViewMode"
                 android:layout_width="wrap_content"
                 android:layout_height="36dp"
+                android:focusable="true"
+                android:focusableInTouchMode="true"
                 android:text="Список"
                 android:textSize="12sp" />
 
@@ -54,6 +56,8 @@
                 android:layout_height="40dp"
                 android:background="?attr/selectableItemBackgroundBorderless"
                 android:contentDescription="Меню"
+                android:focusable="true"
+                android:focusableInTouchMode="true"
                 android:src="@android:drawable/ic_menu_more" />
         </LinearLayout>
 
@@ -69,6 +73,8 @@
                 android:layout_height="36dp"
                 android:layout_marginEnd="6dp"
                 android:layout_weight="1"
+                android:focusable="true"
+                android:focusableInTouchMode="true"
                 android:text="Каналы"
                 android:textSize="12sp" />
 
@@ -77,6 +83,8 @@
                 android:layout_width="0dp"
                 android:layout_height="36dp"
                 android:layout_weight="1"
+                android:focusable="true"
+                android:focusableInTouchMode="true"
                 android:text="Категории"
                 android:textSize="12sp" />
         </LinearLayout>
@@ -106,12 +114,15 @@
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:background="#000000"
+        android:focusable="true"
+        android:focusableInTouchMode="true"
         android:visibility="gone">
 
         <androidx.media3.ui.PlayerView
             android:id="@+id/playerView"
             android:layout_width="match_parent"
-            android:layout_height="match_parent" />
+            android:layout_height="match_parent"
+            android:focusable="false" />
 
         <!-- ТВ-список каналов по нажатию OK -->
         <LinearLayout
@@ -121,7 +132,7 @@
             android:layout_gravity="start"
             android:background="#E611161F"
             android:clickable="true"
-            android:focusable="true"
+            android:focusable="false"
             android:orientation="vertical"
             android:padding="10dp"
             android:visibility="gone">
@@ -145,7 +156,7 @@
                 android:focusableInTouchMode="true" />
         </LinearLayout>
 
-        <!-- Верхняя плашка: логотип + номер/название + текущая программа + PiP + FIT/FILL + Свернуть -->
+        <!-- Верхняя плашка: логотип + номер/название + текущая программа + часы + PiP + FIT/FILL + Свернуть -->
         <LinearLayout
             android:id="@+id/topOverlay"
             android:layout_width="match_parent"
@@ -192,6 +203,15 @@
                     android:textColor="#D1D5DB"
                     android:textSize="12sp" />
             </LinearLayout>
+
+            <TextView
+                android:id="@+id/tvOverlayClock"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="10dp"
+                android:textColor="#FFFFFF"
+                android:textSize="13sp"
+                android:visibility="gone" />
 
             <Button
                 android:id="@+id/btnPip"
@@ -240,31 +260,4 @@
             <Button
                 android:id="@+id/btnPrevChannel"
                 android:layout_width="wrap_content"
-                android:layout_height="40dp"
-                android:layout_marginEnd="16dp"
-                android:clickable="true"
-                android:focusable="true"
-                android:text="◄ Назад" />
-
-            <Button
-                android:id="@+id/btnNextChannel"
-                android:layout_width="wrap_content"
-                android:layout_height="40dp"
-                android:clickable="true"
-                android:focusable="true"
-                android:text="Вперёд ►" />
-        </LinearLayout>
-
-        <!-- Сообщение при ошибке запуска канала -->
-        <TextView
-            android:id="@+id/tvPlayerError"
-            android:layout_width="wrap_content"
-            android:layout_height="wrap_content"
-            android:layout_gravity="center"
-            android:background="#CC991B1B"
-            android:padding="14dp"
-            android:textColor="#FFFFFF"
-            android:textSize="15sp"
-            android:visibility="gone" />
-    </FrameLayout>
-</FrameLayout>
+                android:layout_height="40
