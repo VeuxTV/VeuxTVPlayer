@@ -271,7 +271,6 @@ class MainActivity : AppCompatActivity() {
         enableDpadFocus(findViewById(R.id.btnMenu))
         enableDpadFocus(findViewById(R.id.btnTabChannels))
         enableDpadFocus(findViewById(R.id.btnTabCategories))
-        enableDpadFocus(recyclerChannels)
 
         if (isTelevision(this)) {
             phoneSwitchOverlay.visibility = View.GONE
@@ -393,6 +392,8 @@ class MainActivity : AppCompatActivity() {
         rvTvDrawerChannels.isFocusableInTouchMode = true
 
         recyclerChannels.adapter = adapter
+        recyclerChannels.itemAnimator = null
+        recyclerChannels.setItemViewCacheSize(16)
         applyLayoutManager()
     }
 
@@ -717,7 +718,7 @@ class MainActivity : AppCompatActivity() {
         player.setMediaItem(MediaItem.fromUri(ch.url))
         player.prepare()
         player.play()
-        showPlayerOverlays(zapOnly = direction != 0 && isTelevision(this))
+        showPlayerOverlays(zapOnly = direction != 0)
     }
 
     private fun seekBySeconds(deltaSeconds: Int) {
@@ -738,10 +739,10 @@ class MainActivity : AppCompatActivity() {
         updateClock()
         topOverlay.visibility = View.VISIBLE
 
-        val hideTvButtons = zapOnly || isTelevision(this)
-        btnPip.visibility = if (hideTvButtons || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) View.GONE else View.VISIBLE
-        btnAspectRatio.visibility = if (hideTvButtons) View.GONE else View.VISIBLE
-        btnExitFullscreen.visibility = if (hideTvButtons) View.GONE else View.VISIBLE
+        val hideRightButtons = zapOnly || isTelevision(this)
+        btnPip.visibility = if (hideRightButtons || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) View.GONE else View.VISIBLE
+        btnAspectRatio.visibility = if (hideRightButtons) View.GONE else View.VISIBLE
+        btnExitFullscreen.visibility = if (hideRightButtons) View.GONE else View.VISIBLE
 
         if (!isTelevision(this) && !zapOnly) {
             phoneSwitchOverlay.visibility = View.VISIBLE
@@ -749,7 +750,7 @@ class MainActivity : AppCompatActivity() {
             phoneSwitchOverlay.visibility = View.GONE
         }
 
-        if (!hideTvButtons) {
+        if (!hideRightButtons) {
             updatePipButtonLabel()
             btnPip.bringToFront()
             btnAspectRatio.bringToFront()
@@ -1487,3 +1488,4 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 }
+```[cite: 11, 13, 14]
