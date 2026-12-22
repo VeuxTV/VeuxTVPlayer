@@ -322,7 +322,7 @@ class MainActivity : AppCompatActivity() {
     private fun channelCategory(channel: TvChannel): String =
         channel.name.substringBefore(":").trim().ifEmpty { channel.name }
 
-    private fun TvChannel.toChannelItem(number: Int): TvChannelItem = TvChannelItem(
+       private fun TvChannel.toChannelItem(number: Int): TvChannelItem = TvChannelItem(
         number = number,
         name = name,
         url = url,
@@ -331,23 +331,41 @@ class MainActivity : AppCompatActivity() {
     )
 
     private fun setupRecycler() {
-        adapter = ChannelAdapter { index, item ->
-            if (inCategoriesTab && selectedCategory == null) {
-                selectedCategory = item.name
-                applyChannelFilter()
-            } else {
-                val channel = displayedChannels.getOrNull(index)
-                val realIdx = channel?.let { allChannels.indexOf(it) }?.takeIf { it >= 0 } ?: index
-                openChannelFullscreen(realIdx)
+        adapter = ChannelAdapter(
+            onClick = { index, item ->
+                if (inCategoriesTab && selectedCategory == null) {
+                    selectedCategory = item.name
+                    applyChannelFilter()
+                } else {
+                    val channel = displayedChannels.getOrNull(index)
+                    val realIdx = channel?.let { allChannels.indexOf(it) }?.takeIf { it >= 0 } ?: index
+                    openChannelFullscreen(realIdx)
+                }
+            },
+            onLongClick = { index, item ->
+                if (inCategoriesTab && selectedCategory == null) {
+                    val firstInCategory = allChannels.firstOrNull { channelCategory(it) == item.name }
+                        ?: return@ChannelAdapter
+                    showEpgScheduleDialog(firstInCategory, initialDays = 1)
+                } else {
+                    val channel = displayedChannels.getOrNull(index) ?: return@ChannelAdapter
+                    showEpgScheduleDialog(channel, initialDays = 1)
+                }
             }
-        }
+        )
 
-        drawerAdapter = ChannelAdapter { index, _ ->
-            val channel = allChannels.getOrNull(index) ?: return@ChannelAdapter
-            val realIdx = allChannels.indexOf(channel).takeIf { it >= 0 } ?: index
-            closeTvDrawer()
-            playChannel(realIdx, 0)
-        }
+        drawerAdapter = ChannelAdapter(
+            onClick = { index, _ ->
+                val channel = allChannels.getOrNull(index) ?: return@ChannelAdapter
+                val realIdx = allChannels.indexOf(channel).takeIf { it >= 0 } ?: index
+                closeTvDrawer()
+                playChannel(realIdx, 0)
+            },
+            onLongClick = { index, _ ->
+                val channel = allChannels.getOrNull(index) ?: return@ChannelAdapter
+                showEpgScheduleDialog(channel, initialDays = 1)
+            }
+        )
 
         rvTvDrawerChannels.layoutManager = LinearLayoutManager(this)
         rvTvDrawerChannels.adapter = drawerAdapter
@@ -385,6 +403,7 @@ class MainActivity : AppCompatActivity() {
         val items = displayedChannels.mapIndexed { idx, ch -> ch.toChannelItem(idx + 1) }
         adapter.submitList(items)
     }
+
 
     private fun syncDrawerAdapter() {
         if (!::drawerAdapter.isInitialized) return
