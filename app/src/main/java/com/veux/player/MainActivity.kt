@@ -119,6 +119,7 @@ class MainActivity : AppCompatActivity() {
     private var drawerSelectedIndex = 0
     private var isFullscreenPlayer = false
     private var isTvDrawerOpen = false
+    private var isZapOverlayOnly = false
     private var epgMap: Map<String, List<EpgProgram>> = emptyMap()
     private var lastLongPressHandledAt = 0L
 
@@ -387,6 +388,7 @@ class MainActivity : AppCompatActivity() {
 
         rvTvDrawerChannels.layoutManager = LinearLayoutManager(this)
         rvTvDrawerChannels.adapter = drawerAdapter
+        rvTvDrawerChannels.itemAnimator = null
         rvTvDrawerChannels.isFocusable = true
         rvTvDrawerChannels.isFocusableInTouchMode = true
 
@@ -481,7 +483,7 @@ class MainActivity : AppCompatActivity() {
             if (next && isFullscreenPlayer) {
                 tryEnterPipMode()
             } else {
-                showPlayerOverlays()
+                showPlayerOverlays(zapOnly = false)
             }
         }
 
@@ -489,7 +491,7 @@ class MainActivity : AppCompatActivity() {
             val nextFill = !storage.isFillAspectRatio()
             storage.setFillAspectRatio(nextFill)
             applyAspectRatioMode()
-            showPlayerOverlays()
+            showPlayerOverlays(zapOnly = false)
         }
 
         btnExitFullscreen.setOnClickListener { exitFullscreenToList() }
@@ -499,10 +501,10 @@ class MainActivity : AppCompatActivity() {
         playerContainer.setOnClickListener {
             if (isTvDrawerOpen) {
                 closeTvDrawer()
-            } else if (topOverlay.visibility == View.VISIBLE) {
+            } else if (topOverlay.visibility == View.VISIBLE && !isZapOverlayOnly) {
                 hidePlayerOverlays()
             } else {
-                showPlayerOverlays()
+                showPlayerOverlays(zapOnly = false)
             }
         }
         playerView.setOnClickListener { playerContainer.performClick() }
@@ -649,13 +651,19 @@ class MainActivity : AppCompatActivity() {
 
     private fun moveTvDrawerSelection(delta: Int) {
         if (allChannels.isEmpty()) return
+        val prev = drawerSelectedIndex
         drawerSelectedIndex = (drawerSelectedIndex + delta).mod(allChannels.size)
         drawerAdapter.setActiveIndex(drawerSelectedIndex)
-        focusDrawerIndex(drawerSelectedIndex)
+        rvTvDrawerChannels.scrollToPosition(drawerSelectedIndex)
+        rvTvDrawerChannels.post {
+            val prevHolder = rvTvDrawerChannels.findViewHolderForAdapterPosition(prev)
+            prevHolder?.itemView?.setBackgroundColor(Color.TRANSPARENT)
+            val holder = rvTvDrawerChannels.findViewHolderForAdapterPosition(drawerSelectedIndex)
+            holder?.itemView?.requestFocus()
+        }
     }
 
     private fun focusDrawerIndex(index: Int) {
-        rvTvDrawerChannels.stopScroll()
         rvTvDrawerChannels.scrollToPosition(index)
         rvTvDrawerChannels.post {
             val vh = rvTvDrawerChannels.findViewHolderForAdapterPosition(index)
@@ -669,7 +677,7 @@ class MainActivity : AppCompatActivity() {
     private fun closeTvDrawer() {
         isTvDrawerOpen = false
         tvChannelDrawer.visibility = View.GONE
-        showPlayerOverlays()
+        showPlayerOverlays(zapOnly = false)
     }
 
     private fun switchChannel(delta: Int) {
@@ -700,7 +708,7 @@ class MainActivity : AppCompatActivity() {
         tvOverlayEpg.text = getCurrentProgram(ch)?.title ?: channelCategory(ch)
         if (!ch.logo.isNullOrBlank()) {
             ivOverlayLogo.visibility = View.VISIBLE
-            ivOverlayLogo.load(ch.logo)
+            ivOverlayLogo.load(ch.logo) { crossfade(false) }
         } else {
             ivOverlayLogo.visibility = View.GONE
         }
@@ -709,14 +717,14 @@ class MainActivity : AppCompatActivity() {
         player.setMediaItem(MediaItem.fromUri(ch.url))
         player.prepare()
         player.play()
-        showPlayerOverlays()
+        showPlayerOverlays(zapOnly = direction != 0 && isTelevision(this))
     }
 
     private fun seekBySeconds(deltaSeconds: Int) {
         if (!::player.isInitialized) return
         val target = (player.currentPosition + deltaSeconds * 1000L).coerceAtLeast(0L)
         player.seekTo(target)
-        showPlayerOverlays()
+        showPlayerOverlays(zapOnly = false)
         Toast.makeText(
             this,
             if (deltaSeconds < 0) "Назад ${-deltaSeconds} сек" else "Вперёд $deltaSeconds сек",
@@ -724,22 +732,39 @@ class MainActivity : AppCompatActivity() {
         ).show()
     }
 
-    private fun showPlayerOverlays() {
+    private fun showPlayerOverlays(zapOnly: Boolean = false) {
         if (isInPipMode()) return
+        isZapOverlayOnly = zapOnly
         updateClock()
         topOverlay.visibility = View.VISIBLE
-        if (!isTelevision(this)) phoneSwitchOverlay.visibility = View.VISIBLE
-        updatePipButtonLabel()
-        btnPip.bringToFront()
-        btnAspectRatio.bringToFront()
-        btnExitFullscreen.bringToFront()
-        btnPrevChannel.bringToFront()
-        btnNextChannel.bringToFront()
+
+        val hideTvButtons = zapOnly || isTelevision(this)
+        btnPip.visibility = if (hideTvButtons || Build.VERSION.SDK_INT < Build.VERSION_CODES.O) View.GONE else View.VISIBLE
+        btnAspectRatio.visibility = if (hideTvButtons) View.GONE else View.VISIBLE
+        btnExitFullscreen.visibility = if (hideTvButtons) View.GONE else View.VISIBLE
+
+        if (!isTelevision(this) && !zapOnly) {
+            phoneSwitchOverlay.visibility = View.VISIBLE
+        } else {
+            phoneSwitchOverlay.visibility = View.GONE
+        }
+
+        if (!hideTvButtons) {
+            updatePipButtonLabel()
+            btnPip.bringToFront()
+            btnAspectRatio.bringToFront()
+            btnExitFullscreen.bringToFront()
+        }
+        if (phoneSwitchOverlay.visibility == View.VISIBLE) {
+            btnPrevChannel.bringToFront()
+            btnNextChannel.bringToFront()
+        }
         clockHandler.removeCallbacks(overlayHideRunnable)
         clockHandler.postDelayed(overlayHideRunnable, 3500L)
     }
 
     private fun hidePlayerOverlays() {
+        isZapOverlayOnly = false
         topOverlay.visibility = View.GONE
         phoneSwitchOverlay.visibility = View.GONE
     }
@@ -776,7 +801,7 @@ class MainActivity : AppCompatActivity() {
             hidePlayerOverlays()
             tvChannelDrawer.visibility = View.GONE
         } else if (isFullscreenPlayer) {
-            showPlayerOverlays()
+            showPlayerOverlays(zapOnly = false)
         }
     }
 
