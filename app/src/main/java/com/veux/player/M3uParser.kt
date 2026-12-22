@@ -19,12 +19,12 @@ object M3uParser {
             .forEach { line ->
                 when {
                     line.startsWith("#EXTINF:") -> {
-                        pendingGroup = groupRegex.find(line)?.groupValues?.get(1)?.ifBlank { "Эфир" } ?: "Эфир"
+                        pendingGroup = groupRegex.find(line)?.groupValues?.get(1)?.trim()?.ifBlank { "Эфир" } ?: "Эфир"
                         pendingLogo = logoRegex.find(line)?.groupValues?.get(1)?.ifBlank { null }
                         pendingId = idRegex.find(line)?.groupValues?.get(1)?.ifBlank { null }
                         pendingTvgName = tvgNameRegex.find(line)?.groupValues?.get(1)?.ifBlank { null }
-                        val afterComma = line.substringAfterLast(",", "Канал").trim()
-                        pendingName = pendingTvgName ?: afterComma
+                        val afterComma = line.substringAfterLast(",", "").trim()
+                        pendingName = afterComma.ifBlank { pendingTvgName ?: "Канал" }
                     }
                     line.isNotEmpty() && !line.startsWith("#") -> {
                         channels += TvChannel(
