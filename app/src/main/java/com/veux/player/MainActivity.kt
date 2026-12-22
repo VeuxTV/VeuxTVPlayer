@@ -1488,4 +1488,3 @@ class MainActivity : AppCompatActivity() {
         super.onDestroy()
     }
 }
-```[cite: 11, 13, 14]
