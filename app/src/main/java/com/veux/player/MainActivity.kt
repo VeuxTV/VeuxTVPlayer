@@ -457,9 +457,9 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun applyCatalogFilter() {
+     private fun applyCatalogFilter() {
         displayedChannels = if (isCategoriesTab) {
-            allChannels.distinctBy { it.groupTitle ?: it.name }
+            allChannels.distinctBy { it.name.substringBefore(":").trim().ifEmpty { it.name } }
         } else {
             allChannels.toList()
         }
