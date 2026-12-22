@@ -97,6 +97,7 @@ class ChannelAdapter(
     override fun onViewRecycled(holder: ChannelViewHolder) {
         super.onViewRecycled(holder)
         holder.itemView.animate().cancel()
+        holder.itemView.setOnFocusChangeListener(null)
     }
 
     override fun getItemCount(): Int = items.size
