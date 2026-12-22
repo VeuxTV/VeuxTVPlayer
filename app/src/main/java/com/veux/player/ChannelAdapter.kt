@@ -60,7 +60,7 @@ class ChannelAdapter(
             layoutParams = LinearLayout.LayoutParams(size, size).apply {
                 marginEnd = (10 * density).toInt()
             }
-            scaleType = ImageView.ScaleType.fitCenter
+            scaleType = ImageView.ScaleType.FIT_CENTER
         }
 
         val textCol = LinearLayout(context).apply {
