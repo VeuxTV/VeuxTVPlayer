@@ -47,7 +47,6 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
-import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import coil.load
@@ -104,7 +103,6 @@ class MainActivity : AppCompatActivity() {
     private lateinit var recyclerChannels: RecyclerView
 
     private lateinit var adapter: ChannelAdapter
-    private lateinit var shelfAdapter: CategoryShelfAdapter
     private lateinit var drawerAdapter: ChannelAdapter
 
     private var allChannels: List<TvChannel> = emptyList()
@@ -134,8 +132,8 @@ class MainActivity : AppCompatActivity() {
                     val statusIdx = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS)
                     val status = if (statusIdx >= 0) cursor.getInt(statusIdx) else -1
                     if (status == DownloadManager.STATUS_SUCCESSFUL) {
-                        val uriStr = cursor.getColumnIndex(DownloadManager.COLUMN_LOCAL_URI)
-                            .takeIf { it >= 0 }?.let { cursor.getString(it) }
+                        val uriIdx = cursor.getColumnIndex(DownloadManager.COLUMN_LOCAL_URI)
+                        val uriStr = if (uriIdx >= 0) cursor.getString(uriIdx) else null
                         val targetFile = uriStr?.let { Uri.parse(it).path }?.let { File(it) }
                             ?: pendingApkFile
                         if (targetFile != null && targetFile.exists()) {
@@ -302,80 +300,73 @@ class MainActivity : AppCompatActivity() {
         )
     }
 
+    private fun channelCategory(channel: TvChannel): String =
+        channel.name.substringBefore(":").trim().ifEmpty { channel.name }
+
+    private fun TvChannel.toChannelItem(number: Int): TvChannelItem = TvChannelItem(
+        number = number,
+        name = name,
+        url = url,
+        logo = logo,
+        epgTitle = getCurrentProgram(this)?.title ?: "Программа отсутствует"
+    )
+
     private fun setupRecycler() {
-        adapter = ChannelAdapter(
-            onClick = { index, channel ->
-                if (inCategoriesTab && selectedCategory == null) {
-                    selectedCategory = channel.group
-                    applyChannelFilter()
-                } else {
-                    val realIdx = allChannels.indexOf(channel).takeIf { it >= 0 } ?: index
-                    openChannelFullscreen(realIdx)
-                }
-            },
-            onLongClick = { channel -> showChannelDialog(channel) },
-            epgProvider = { ch -> getCurrentProgram(ch)?.title ?: "" }
-        )
-
-        shelfAdapter = CategoryShelfAdapter(
-            onOpenCategoryList = { categoryName ->
-                inCategoriesTab = true
-                selectedCategory = categoryName
+        adapter = ChannelAdapter { index, item ->
+            if (inCategoriesTab && selectedCategory == null) {
+                selectedCategory = item.name
                 applyChannelFilter()
-            },
-            onChannelClick = { channel ->
-                val realIdx = allChannels.indexOf(channel).takeIf { it >= 0 } ?: 0
+            } else {
+                val channel = displayedChannels.getOrNull(index)
+                val realIdx = channel?.let { allChannels.indexOf(it) }?.takeIf { it >= 0 } ?: index
                 openChannelFullscreen(realIdx)
-            },
-            onChannelLongClick = { channel -> showChannelDialog(channel) },
-            epgProvider = { ch -> getCurrentProgram(ch) },
-            channelNumberProvider = { ch ->
-                val idx = allChannels.indexOf(ch)
-                if (idx >= 0) idx + 1 else 1
             }
-        )
+        }
 
-        drawerAdapter = ChannelAdapter(
-            onClick = { _, channel ->
-                val realIdx = allChannels.indexOf(channel).takeIf { it >= 0 } ?: 0
-                closeTvDrawer()
-                playChannel(realIdx, 0)
-            },
-            onLongClick = { channel -> showChannelDialog(channel) },
-            epgProvider = { ch -> getCurrentProgram(ch)?.title ?: "" }
-        )
+        drawerAdapter = ChannelAdapter { index, _ ->
+            val channel = allChannels.getOrNull(index) ?: return@ChannelAdapter
+            val realIdx = allChannels.indexOf(channel).takeIf { it >= 0 } ?: index
+            closeTvDrawer()
+            playChannel(realIdx, 0)
+        }
 
         rvTvDrawerChannels.layoutManager = LinearLayoutManager(this)
         rvTvDrawerChannels.adapter = drawerAdapter
         rvTvDrawerChannels.descendantFocusability = RecyclerView.FOCUS_AFTER_DESCENDANTS
 
+        recyclerChannels.layoutManager = LinearLayoutManager(this)
         recyclerChannels.adapter = adapter
         applyLayoutManager()
     }
 
     private fun applyLayoutManager() {
-        if (!::recyclerChannels.isInitialized) return
+        if (!::recyclerChannels.isInitialized || !::adapter.isInitialized) return
+        recyclerChannels.layoutManager = LinearLayoutManager(this)
+        recyclerChannels.adapter = adapter
+
         if (inCategoriesTab && selectedCategory == null) {
-            recyclerChannels.layoutManager = LinearLayoutManager(this)
-            recyclerChannels.adapter = shelfAdapter
-            val shelves = categories.map { grp ->
-                CategoryShelf(
-                    title = grp,
-                    channels = allChannels.filter { it.group == grp }
+            val catItems = categories.mapIndexed { idx, cat ->
+                val count = allChannels.count { channelCategory(it) == cat }
+                TvChannelItem(
+                    number = idx + 1,
+                    name = cat,
+                    url = "",
+                    logo = null,
+                    epgTitle = "Каналов: $count (удерживайте для EPG)"
                 )
             }
-            shelfAdapter.submitShelves(shelves)
+            adapter.submitList(catItems)
             return
         }
 
-        val mode = storage.getViewMode()
-        recyclerChannels.layoutManager = when (mode) {
-            ViewMode.LIST -> LinearLayoutManager(this)
-            ViewMode.TILE -> GridLayoutManager(this, 2)
-            ViewMode.GRID -> GridLayoutManager(this, 3)
-        }
-        recyclerChannels.adapter = adapter
-        adapter.submitList(displayedChannels, mode)
+        val items = displayedChannels.mapIndexed { idx, ch -> ch.toChannelItem(idx + 1) }
+        adapter.submitList(items)
+    }
+
+    private fun syncDrawerAdapter() {
+        if (!::drawerAdapter.isInitialized) return
+        val items = allChannels.mapIndexed { idx, ch -> ch.toChannelItem(idx + 1) }
+        drawerAdapter.submitList(items)
     }
 
     private fun setupListeners() {
@@ -405,7 +396,7 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.btnMenu).setOnClickListener { anchor ->
             val popup = PopupMenu(this, anchor)
             popup.menuInflater.inflate(R.menu.main_menu, popup.menu)
-            popup.menu.findItem(R.id.action_toggle_clock).title =
+            popup.menu.findItem(R.id.action_toggle_clock)?.title =
                 if (storage.isShowClock()) "Скрыть время" else "Показывать время"
             popup.setOnMenuItemClickListener { item ->
                 when (item.itemId) {
@@ -481,7 +472,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun applyChannelFilter() {
         displayedChannels = if (inCategoriesTab && selectedCategory != null) {
-            allChannels.filter { it.group == selectedCategory }
+            allChannels.filter { channelCategory(it) == selectedCategory }
         } else {
             allChannels
         }
@@ -502,10 +493,8 @@ class MainActivity : AppCompatActivity() {
                 .onSuccess { loaded ->
                     if (isFinishing || isDestroyed) return@onSuccess
                     allChannels = loaded
-                    categories = loaded.map { it.group }.distinct()
-                    if (::drawerAdapter.isInitialized) {
-                        drawerAdapter.submitList(allChannels, ViewMode.LIST)
-                    }
+                    categories = loaded.map { channelCategory(it) }.distinct()
+                    syncDrawerAdapter()
                     applyChannelFilter()
                     tvStatus.text = "Каналов: ${loaded.size}"
                 }
@@ -535,12 +524,11 @@ class MainActivity : AppCompatActivity() {
                 if (isFinishing || isDestroyed) return@launch
                 epgMap = loadedMap
                 storage.setLastEpgUpdate(System.currentTimeMillis())
-                if (::adapter.isInitialized) adapter.notifyDataSetChanged()
-                if (::shelfAdapter.isInitialized) shelfAdapter.notifyDataSetChanged()
-                if (::drawerAdapter.isInitialized) drawerAdapter.notifyDataSetChanged()
+                applyLayoutManager()
+                syncDrawerAdapter()
                 if (isFullscreenPlayer && allChannels.isNotEmpty()) {
                     val ch = allChannels[currentIndex.mod(allChannels.size)]
-                    tvOverlayEpg.text = getCurrentProgram(ch)?.title ?: ch.group
+                    tvOverlayEpg.text = getCurrentProgram(ch)?.title ?: channelCategory(ch)
                 }
                 tvStatus.text = "EPG обновлён (${loadedMap.size})"
             } catch (e: Exception) {
@@ -622,7 +610,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         tvOverlayTitle.text = "${currentIndex + 1}. ${ch.name}"
-        tvOverlayEpg.text = getCurrentProgram(ch)?.title ?: ch.group
+        tvOverlayEpg.text = getCurrentProgram(ch)?.title ?: channelCategory(ch)
         if (!ch.logo.isNullOrBlank()) {
             ivOverlayLogo.visibility = View.VISIBLE
             ivOverlayLogo.load(ch.logo)
@@ -754,16 +742,7 @@ class MainActivity : AppCompatActivity() {
         return emptyList()
     }
 
-    private fun showChannelDialog(channel: TvChannel) {
-        AlertDialog.Builder(this)
-            .setTitle(channel.name)
-            .setItems(arrayOf("Программа передач", "Свойства (FPS, разрешение)")) { _, which ->
-                if (which == 0) showEpgScheduleDialog(channel, initialDays = 1) else showPropsDialog(channel)
-            }
-            .show()
-    }
-
-    private fun showEpgScheduleDialog(channel: TvChannel, initialDays: Int) {
+    private fun showEpgScheduleDialog(channel: TvChannel, initialDays: Int = 1) {
         var currentDays = initialDays
 
         val root = LinearLayout(this).apply {
@@ -795,6 +774,7 @@ class MainActivity : AppCompatActivity() {
         val tz = TimeZone.getTimeZone(storage.getTimeZoneId())
         val timeFmt = SimpleDateFormat("HH:mm", Locale("ru")).apply { timeZone = tz }
         val dayLineFmt = SimpleDateFormat("EEEE, dd.MM.yyyy", Locale("ru")).apply { timeZone = tz }
+        val dayKeyFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = tz }
 
         fun renderList() {
             listContainer.removeAllViews()
@@ -813,8 +793,6 @@ class MainActivity : AppCompatActivity() {
             }
 
             var lastDayKey = ""
-            val dayKeyFmt = SimpleDateFormat("yyyy-MM-dd", Locale.US).apply { timeZone = tz }
-
             for (prog in programs) {
                 val dateObj = Date(prog.startMillis)
                 if (currentDays == 7) {
@@ -888,17 +866,6 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
-    private fun showPropsDialog(channel: TvChannel) {
-        val vf = if (::player.isInitialized) player.videoFormat else null
-        val res = if (vf != null && vf.width > 0) "${vf.width}x${vf.height}" else "Не определено"
-        val fps = if (vf != null && vf.frameRate > 0f) "${vf.frameRate} fps" else "Не указано"
-        AlertDialog.Builder(this)
-            .setTitle("Свойства")
-            .setMessage("Разрешение: $res\nFPS: $fps\nURL: ${channel.url}")
-            .setPositiveButton("OK", null)
-            .show()
-    }
-
     private fun showPlaylistsDialog() {
         val list = storage.getPlaylists().toMutableList()
         val names = list.map { it.name }.toTypedArray()
@@ -966,9 +933,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showAboutDialog() {
+        val activeChannel = allChannels.getOrNull(currentIndex.mod(allChannels.size.coerceAtLeast(1)))
+        val vf = if (::player.isInitialized) player.videoFormat else null
+        val res = if (vf != null && vf.width > 0) "${vf.width}x${vf.height}" else "Авто"
+
         AlertDialog.Builder(this)
             .setTitle("О приложении VeuxPlayer")
-            .setMessage("Версия 1.1.0\nПакет: com.veux.player")
+            .setMessage("Пакет: $packageName\nРазрешение потока: $res")
+            .setNeutralButton("EPG канала") { _, _ ->
+                if (activeChannel != null) showEpgScheduleDialog(activeChannel, initialDays = 1)
+            }
             .setPositiveButton("Проверить обновления") { _, _ ->
                 checkForUpdates(showNoUpdateDialog = true)
             }
