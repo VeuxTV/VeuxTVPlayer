@@ -2,7 +2,6 @@ package com.veux.player
 
 import android.graphics.Color
 import android.view.Gravity
-import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
@@ -95,6 +94,11 @@ class ChannelAdapter(
         holder.bind(item, position, position == activeIndex)
     }
 
+    override fun onViewRecycled(holder: ChannelViewHolder) {
+        super.onViewRecycled(holder)
+        holder.itemView.animate().cancel()
+    }
+
     override fun getItemCount(): Int = items.size
 
     inner class ChannelViewHolder(
@@ -110,7 +114,7 @@ class ChannelAdapter(
 
             if (!item.logo.isNullOrBlank()) {
                 ivLogo.visibility = View.VISIBLE
-                ivLogo.load(item.logo) { crossfade(true) }
+                ivLogo.load(item.logo) { crossfade(false) }
             } else {
                 ivLogo.visibility = View.GONE
             }
