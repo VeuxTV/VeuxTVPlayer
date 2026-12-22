@@ -47,6 +47,7 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
+import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import coil.load
@@ -92,6 +93,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var ivOverlayLogo: ImageView
     private lateinit var tvOverlayTitle: TextView
     private lateinit var tvOverlayEpg: TextView
+    private var tvOverlayClock: TextView? = null
     private lateinit var tvStatus: TextView
     private lateinit var tvClock: TextView
     private lateinit var btnViewMode: Button
@@ -111,6 +113,7 @@ class MainActivity : AppCompatActivity() {
     private var selectedCategory: String? = null
     private var inCategoriesTab = false
     private var currentIndex = 0
+    private var drawerSelectedIndex = 0
     private var isFullscreenPlayer = false
     private var isTvDrawerOpen = false
     private var epgMap: Map<String, List<EpgProgram>> = emptyMap()
@@ -240,6 +243,8 @@ class MainActivity : AppCompatActivity() {
         ivOverlayLogo = findViewById(R.id.ivOverlayLogo)
         tvOverlayTitle = findViewById(R.id.tvOverlayTitle)
         tvOverlayEpg = findViewById(R.id.tvOverlayEpg)
+        tvOverlayClock = findViewById(resources.getIdentifier("tvOverlayClock", "id", packageName))
+            .takeIf { it != 0 }?.let { findViewById(it) }
         tvStatus = findViewById(R.id.tvStatus)
         tvClock = findViewById(R.id.tvClock)
         btnViewMode = findViewById(R.id.btnViewMode)
@@ -252,8 +257,16 @@ class MainActivity : AppCompatActivity() {
 
         playerView.player = player
         playerView.useController = false
+        playerView.isFocusable = false
+        playerView.descendantFocusability = RecyclerView.FOCUS_BLOCK_DESCENDANTS
         applyAspectRatioMode()
         updatePipButtonLabel()
+
+        enableDpadFocus(btnViewMode)
+        enableDpadFocus(findViewById(R.id.btnMenu))
+        enableDpadFocus(findViewById(R.id.btnTabChannels))
+        enableDpadFocus(findViewById(R.id.btnTabCategories))
+        enableDpadFocus(recyclerChannels)
 
         if (isTelevision(this)) {
             phoneSwitchOverlay.visibility = View.GONE
@@ -262,6 +275,12 @@ class MainActivity : AppCompatActivity() {
         applyStatusBarPadding()
         updateViewModeLabel()
         updateClock()
+        recyclerChannels.post { btnViewMode.requestFocus() }
+    }
+
+    private fun enableDpadFocus(view: View) {
+        view.isFocusable = true
+        view.isFocusableInTouchMode = true
     }
 
     private fun applyAspectRatioMode() {
@@ -332,19 +351,18 @@ class MainActivity : AppCompatActivity() {
 
         rvTvDrawerChannels.layoutManager = LinearLayoutManager(this)
         rvTvDrawerChannels.adapter = drawerAdapter
-        rvTvDrawerChannels.descendantFocusability = RecyclerView.FOCUS_AFTER_DESCENDANTS
+        rvTvDrawerChannels.isFocusable = true
+        rvTvDrawerChannels.isFocusableInTouchMode = true
 
-        recyclerChannels.layoutManager = LinearLayoutManager(this)
         recyclerChannels.adapter = adapter
         applyLayoutManager()
     }
 
     private fun applyLayoutManager() {
         if (!::recyclerChannels.isInitialized || !::adapter.isInitialized) return
-        recyclerChannels.layoutManager = LinearLayoutManager(this)
-        recyclerChannels.adapter = adapter
 
         if (inCategoriesTab && selectedCategory == null) {
+            recyclerChannels.layoutManager = LinearLayoutManager(this)
             val catItems = categories.mapIndexed { idx, cat ->
                 val count = allChannels.count { channelCategory(it) == cat }
                 TvChannelItem(
@@ -352,13 +370,18 @@ class MainActivity : AppCompatActivity() {
                     name = cat,
                     url = "",
                     logo = null,
-                    epgTitle = "Каналов: $count (удерживайте для EPG)"
+                    epgTitle = "Каналов: $count"
                 )
             }
             adapter.submitList(catItems)
             return
         }
 
+        recyclerChannels.layoutManager = when (storage.getViewMode()) {
+            ViewMode.LIST -> LinearLayoutManager(this)
+            ViewMode.TILE -> GridLayoutManager(this, 2)
+            ViewMode.GRID -> GridLayoutManager(this, 3)
+        }
         val items = displayedChannels.mapIndexed { idx, ch -> ch.toChannelItem(idx + 1) }
         adapter.submitList(items)
     }
@@ -566,17 +589,34 @@ class MainActivity : AppCompatActivity() {
         catalogContainer.visibility = View.VISIBLE
         setSystemBarsVisible(true)
         applyPhoneLandscapeIfNeeded(false)
+        recyclerChannels.post { btnViewMode.requestFocus() }
     }
 
     private fun openTvDrawer() {
+        if (allChannels.isEmpty()) return
         isTvDrawerOpen = true
+        drawerSelectedIndex = currentIndex.mod(allChannels.size)
         clockHandler.removeCallbacks(overlayHideRunnable)
         hidePlayerOverlays()
         tvChannelDrawer.visibility = View.VISIBLE
+        focusDrawerIndex(drawerSelectedIndex)
+    }
+
+    private fun moveTvDrawerSelection(delta: Int) {
+        if (allChannels.isEmpty()) return
+        drawerSelectedIndex = (drawerSelectedIndex + delta).mod(allChannels.size)
+        focusDrawerIndex(drawerSelectedIndex)
+    }
+
+    private fun focusDrawerIndex(index: Int) {
+        rvTvDrawerChannels.stopScroll()
+        rvTvDrawerChannels.scrollToPosition(index)
         rvTvDrawerChannels.post {
-            rvTvDrawerChannels.scrollToPosition(currentIndex)
-            rvTvDrawerChannels.findViewHolderForAdapterPosition(currentIndex)?.itemView?.requestFocus()
-                ?: rvTvDrawerChannels.requestFocus()
+            val vh = rvTvDrawerChannels.findViewHolderForAdapterPosition(index)
+            val target = vh?.itemView ?: rvTvDrawerChannels
+            target.isFocusable = true
+            target.isFocusableInTouchMode = true
+            target.requestFocus()
         }
     }
 
@@ -639,6 +679,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun showPlayerOverlays() {
         if (isInPipMode()) return
+        updateClock()
         topOverlay.visibility = View.VISIBLE
         if (!isTelevision(this)) phoneSwitchOverlay.visibility = View.VISIBLE
         updatePipButtonLabel()
@@ -933,16 +974,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showAboutDialog() {
-        val activeChannel = allChannels.getOrNull(currentIndex.mod(allChannels.size.coerceAtLeast(1)))
         val vf = if (::player.isInitialized) player.videoFormat else null
         val res = if (vf != null && vf.width > 0) "${vf.width}x${vf.height}" else "Авто"
 
         AlertDialog.Builder(this)
             .setTitle("О приложении VeuxPlayer")
             .setMessage("Пакет: $packageName\nРазрешение потока: $res")
-            .setNeutralButton("EPG канала") { _, _ ->
-                if (activeChannel != null) showEpgScheduleDialog(activeChannel, initialDays = 1)
-            }
             .setPositiveButton("Проверить обновления") { _, _ ->
                 checkForUpdates(showNoUpdateDialog = true)
             }
@@ -1146,13 +1183,17 @@ class MainActivity : AppCompatActivity() {
     private fun updateClock() {
         if (!storage.isShowClock()) {
             tvClock.visibility = View.GONE
+            tvOverlayClock?.visibility = View.GONE
             return
         }
-        tvClock.visibility = View.VISIBLE
         val fmt = SimpleDateFormat("HH:mm", Locale.getDefault()).apply {
             timeZone = TimeZone.getTimeZone(storage.getTimeZoneId())
         }
-        tvClock.text = fmt.format(Date())
+        val nowStr = fmt.format(Date())
+        tvClock.visibility = View.VISIBLE
+        tvClock.text = nowStr
+        tvOverlayClock?.visibility = View.VISIBLE
+        tvOverlayClock?.text = nowStr
     }
 
     @Suppress("DEPRECATION")
@@ -1201,11 +1242,29 @@ class MainActivity : AppCompatActivity() {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (isFullscreenPlayer && event.action == KeyEvent.ACTION_DOWN) {
             if (isTvDrawerOpen) {
-                if (event.keyCode == KeyEvent.KEYCODE_BACK) {
-                    closeTvDrawer()
-                    return true
+                return when (event.keyCode) {
+                    KeyEvent.KEYCODE_BACK -> {
+                        closeTvDrawer()
+                        true
+                    }
+                    KeyEvent.KEYCODE_DPAD_UP -> {
+                        moveTvDrawerSelection(-1)
+                        true
+                    }
+                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        moveTvDrawerSelection(1)
+                        true
+                    }
+                    KeyEvent.KEYCODE_DPAD_CENTER,
+                    KeyEvent.KEYCODE_ENTER,
+                    KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                        val target = drawerSelectedIndex.mod(allChannels.size)
+                        closeTvDrawer()
+                        playChannel(target, 0)
+                        true
+                    }
+                    else -> super.dispatchKeyEvent(event)
                 }
-                return super.dispatchKeyEvent(event)
             }
             when (event.keyCode) {
                 KeyEvent.KEYCODE_DPAD_CENTER,
