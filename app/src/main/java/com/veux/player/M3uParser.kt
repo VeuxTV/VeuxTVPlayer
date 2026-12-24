@@ -85,4 +85,3 @@ object M3uParser {
         )
     }
 }
-```[cite: 8]
