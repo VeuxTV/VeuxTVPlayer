@@ -20,8 +20,10 @@ class AppStorage(context: Context) {
                     val id = obj.optString("id")
                     val name = obj.optString("name")
                     val url = obj.optString("url")
+                    val ua = obj.optString("userAgent").ifBlank { null }
+                    val ref = obj.optString("referer").ifBlank { null }
                     if (id.isNotBlank() && url.isNotBlank()) {
-                        add(PlaylistEntry(id, name.ifBlank { "Плейлист" }, url))
+                        add(PlaylistEntry(id, name.ifBlank { "Плейлист" }, url, ua, ref))
                     }
                 }
             }
@@ -37,6 +39,8 @@ class AppStorage(context: Context) {
             obj.put("id", item.id)
             obj.put("name", item.name)
             obj.put("url", item.url)
+            if (!item.userAgent.isNullOrBlank()) obj.put("userAgent", item.userAgent)
+            if (!item.referer.isNullOrBlank()) obj.put("referer", item.referer)
             arr.put(obj)
         }
         prefs.edit().putString("playlists_json", arr.toString()).apply()
@@ -108,7 +112,7 @@ class AppStorage(context: Context) {
         prefs.getBoolean("auto_update_enabled", true)
 
     fun setAutoUpdateEnabled(enabled: Boolean) {
-        prefs.edit().putBoolean("auto_update_enabled", enabled)
+        prefs.edit().putBoolean("auto_update_enabled", enabled).apply()
     }
 
     fun getUpdateManifestUrl(): String =
@@ -120,8 +124,9 @@ class AppStorage(context: Context) {
     }
 
     companion object {
-        const val DEFAULT_EPG_URL = "https://example.com/epg.xml.gz"
+        const val DEFAULT_EPG_URL = "https://iptvx.one/EPG_NOARCH"
         const val DEFAULT_UPDATE_MANIFEST_URL =
             "https://raw.githubusercontent.com/YOUR_USER/VeuxTV/main/update.json"
     }
 }
+```[cite: 14]
