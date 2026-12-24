@@ -9,23 +9,33 @@ import java.net.URL
 class TvRepository(cacheDir: File) {
     private val cacheFile = File(cacheDir, "veuxplayer_playlist.m3u")
 
-    suspend fun loadPlaylist(playlistUrl: String): Result<List<TvChannel>> = withContext(Dispatchers.IO) {
+    suspend fun loadPlaylist(
+        playlistUrl: String,
+        requestHeaders: Map<String, String> = emptyMap()
+    ): Result<LoadedPlaylist> = withContext(Dispatchers.IO) {
         try {
             val connection = (URL(playlistUrl).openConnection() as HttpURLConnection).apply {
-                connectTimeout = 15000
-                readTimeout = 20000
+                connectTimeout = 15_000
+                readTimeout = 20_000
                 requestMethod = "GET"
+                requestHeaders.forEach { (k, v) ->
+                    if (v.isNotBlank()) setRequestProperty(k, v)
+                }
             }
-            val text = connection.inputStream.bufferedReader().use { it.readText() }
-            connection.disconnect()
+            val text = try {
+                connection.inputStream.bufferedReader().use { it.readText() }
+            } finally {
+                connection.disconnect()
+            }
             cacheFile.writeText(text)
-            Result.success(M3uParser.parse(text))
+            Result.success(M3uParser.parseWithHeaders(text))
         } catch (e: Exception) {
             if (cacheFile.exists()) {
-                Result.success(M3uParser.parse(cacheFile.readText()))
+                Result.success(M3uParser.parseWithHeaders(cacheFile.readText()))
             } else {
                 Result.failure(e)
             }
         }
     }
 }
+```[cite: 15]
