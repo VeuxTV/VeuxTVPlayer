@@ -42,4 +42,3 @@ data class LoadedPlaylist(
 )
 
 enum class ViewMode { LIST, TILE, GRID }
-```[cite: 7]
