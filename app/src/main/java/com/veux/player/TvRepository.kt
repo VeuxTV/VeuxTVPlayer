@@ -38,4 +38,3 @@ class TvRepository(cacheDir: File) {
         }
     }
 }
-```[cite: 15]
