@@ -1,5 +1,6 @@
 package com.veux.player
 
+import android.app.ActivityManager
 import android.app.AlertDialog
 import android.app.DownloadManager
 import android.app.PictureInPictureParams
@@ -29,10 +30,12 @@ import android.widget.EditText
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.PopupMenu
+import android.widget.ProgressBar
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
 import androidx.core.content.FileProvider
@@ -45,7 +48,10 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
@@ -83,6 +89,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var repository: TvRepository
     private lateinit var trackSelector: DefaultTrackSelector
     private lateinit var player: ExoPlayer
+    private lateinit var recordingManager: RecordingManager
 
     private lateinit var catalogContainer: View
     private lateinit var playerContainer: View
@@ -95,7 +102,15 @@ class MainActivity : AppCompatActivity() {
     private lateinit var ivOverlayLogo: ImageView
     private lateinit var tvOverlayTitle: TextView
     private lateinit var tvOverlayEpg: TextView
+    private var pbOverlayEpg: ProgressBar? = null
+    private var tvOverlayNextEpg: TextView? = null
+    private var tvDrawerCategory: TextView? = null
     private var tvOverlayClock: TextView? = null
+    private var tvChannelNumberBadge: TextView? = null
+    private var reminderBanner: View? = null
+    private var tvReminderText: TextView? = null
+    private var btnReminderSwitch: Button? = null
+    private var btnRecord: Button? = null
     private lateinit var tvStatus: TextView
     private lateinit var tvClock: TextView
     private lateinit var btnViewMode: Button
@@ -115,17 +130,42 @@ class MainActivity : AppCompatActivity() {
     private var categories: List<String> = emptyList()
     private var selectedCategory: String? = null
     private var inCategoriesTab = false
+
     private var currentIndex = 0
+    private var previousChannelIndex: Int? = null
     private var drawerSelectedIndex = 0
+    private var drawerBouquets: List<String> = emptyList()
+    private var drawerBouquetIndex: Int = 0
+    private var drawerChannels: List<TvChannel> = emptyList()
+
+    private var activePlaylistUserAgent: String? = null
+    private var activePlaylistReferer: String? = null
+    private var isLowRamMode = false
+
     private var isFullscreenPlayer = false
     private var isTvDrawerOpen = false
     private var isZapOverlayOnly = false
     private var epgMap: Map<String, List<EpgProgram>> = emptyMap()
     private var lastLongPressHandledAt = 0L
 
+    private val digitBuffer = StringBuilder()
+    private val digitCommitRunnable = Runnable { commitDigitBuffer() }
+    private val reminders = mutableListOf<EpgProgram>()
+    private val notifiedReminderKeys = mutableSetOf<String>()
+    private var pendingReminderProgram: EpgProgram? = null
+    private var pendingRecordChannel: TvChannel? = null
+
     private var activeDownloadId: Long = -1L
     private var pendingApkFile: File? = null
     private var isDownloadReceiverRegistered = false
+
+    private val createRecordingDocumentLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("video/mp2t")) { uri: Uri? ->
+            val channel = pendingRecordChannel
+            pendingRecordChannel = null
+            if (uri == null || channel == null) return@registerForActivityResult
+            startChannelRecordingToUri(uri, channel)
+        }
 
     private val downloadReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
@@ -169,7 +209,16 @@ class MainActivity : AppCompatActivity() {
     private val clockRunnable = object : Runnable {
         override fun run() {
             updateClock()
+            if (isFullscreenPlayer && allChannels.isNotEmpty() && topOverlay.visibility == View.VISIBLE) {
+                updateOverlayEpg(allChannels[currentIndex.mod(allChannels.size)])
+            }
             clockHandler.postDelayed(this, 15_000L)
+        }
+    }
+    private val reminderCheckRunnable = object : Runnable {
+        override fun run() {
+            checkDueReminders()
+            clockHandler.postDelayed(this, 10_000L)
         }
     }
 
@@ -179,16 +228,37 @@ class MainActivity : AppCompatActivity() {
 
         storage = AppStorage(this)
         repository = TvRepository(cacheDir)
+        recordingManager = RecordingManager(this)
+
+        val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
+        isLowRamMode = am.isLowRamDevice
+
+        val loadControl = DefaultLoadControl.Builder()
+            .setBufferDurationsMs(
+                if (isLowRamMode) 8_000 else 15_000,
+                if (isLowRamMode) 20_000 else 40_000,
+                1_500,
+                3_000
+            )
+            .setPrioritizeTimeOverSizeThresholds(true)
+            .build()
 
         trackSelector = DefaultTrackSelector(this).apply {
             parameters = buildUponParameters()
                 .setForceHighestSupportedBitrate(false)
-                .clearVideoSizeConstraints()
+                .apply {
+                    if (isLowRamMode) {
+                        setMaxVideoSize(1280, 720)
+                    } else {
+                        clearVideoSizeConstraints()
+                    }
+                }
                 .build()
         }
 
         player = ExoPlayer.Builder(this)
             .setTrackSelector(trackSelector)
+            .setLoadControl(loadControl)
             .build()
             .apply {
                 repeatMode = Player.REPEAT_MODE_OFF
@@ -218,6 +288,7 @@ class MainActivity : AppCompatActivity() {
         loadPlaylist()
         autoRefreshEpgIfNeeded()
         clockHandler.post(clockRunnable)
+        clockHandler.postDelayed(reminderCheckRunnable, 10_000L)
 
         if (storage.isAutoUpdateEnabled()) {
             checkForUpdates(showNoUpdateDialog = false)
@@ -259,8 +330,16 @@ class MainActivity : AppCompatActivity() {
         ivOverlayLogo = findViewById(R.id.ivOverlayLogo)
         tvOverlayTitle = findViewById(R.id.tvOverlayTitle)
         tvOverlayEpg = findViewById(R.id.tvOverlayEpg)
+        pbOverlayEpg = findViewById(resources.getIdentifier("pbOverlayEpg", "id", packageName))
+        tvOverlayNextEpg = findViewById(resources.getIdentifier("tvOverlayNextEpg", "id", packageName))
+        tvDrawerCategory = findViewById(resources.getIdentifier("tvDrawerCategory", "id", packageName))
         val overlayClockId = resources.getIdentifier("tvOverlayClock", "id", packageName)
-        tvOverlayClock = if (overlayClockId != 0) findViewById<TextView>(overlayClockId) else null
+        tvOverlayClock = if (overlayClockId != 0) findViewById(overlayClockId) else null
+        tvChannelNumberBadge = findViewById(resources.getIdentifier("tvChannelNumberBadge", "id", packageName))
+        reminderBanner = findViewById(resources.getIdentifier("reminderBanner", "id", packageName))
+        tvReminderText = findViewById(resources.getIdentifier("tvReminderText", "id", packageName))
+        btnReminderSwitch = findViewById(resources.getIdentifier("btnReminderSwitch", "id", packageName))
+        btnRecord = findViewById(resources.getIdentifier("btnRecord", "id", packageName))
         tvStatus = findViewById(R.id.tvStatus)
         tvClock = findViewById(R.id.tvClock)
         btnViewMode = findViewById(R.id.btnViewMode)
@@ -277,6 +356,7 @@ class MainActivity : AppCompatActivity() {
         playerView.descendantFocusability = RecyclerView.FOCUS_BLOCK_DESCENDANTS
         applyAspectRatioMode()
         updatePipButtonLabel()
+        updateRecordButtonLabel()
 
         enableDpadFocus(btnViewMode)
         enableDpadFocus(findViewById(R.id.btnMenu))
@@ -316,6 +396,10 @@ class MainActivity : AppCompatActivity() {
         }
         btnPip.visibility = View.VISIBLE
         btnPip.text = if (storage.isPipEnabled()) "PiP ON" else "PiP OFF"
+    }
+
+    private fun updateRecordButtonLabel() {
+        btnRecord?.text = if (recordingManager.isRecording) "Стоп" else "Rec"
     }
 
     private fun applyStatusBarPadding() {
@@ -385,13 +469,16 @@ class MainActivity : AppCompatActivity() {
 
         drawerAdapter = ChannelAdapter(
             onClick = { index, _ ->
-                val channel = allChannels.getOrNull(index) ?: return@ChannelAdapter
-                val realIdx = allChannels.indexOf(channel).takeIf { it >= 0 } ?: index
+                val channel = drawerChannels.getOrNull(index) ?: return@ChannelAdapter
+                val realIdx = allChannels.indexOf(channel).takeIf { it >= 0 } ?: return@ChannelAdapter
+                val isSameChannel = realIdx == currentIndex
                 closeTvDrawer()
-                playChannel(realIdx, 0)
+                if (!isSameChannel) {
+                    playChannel(realIdx, 0)
+                }
             },
             onLongClick = { index, _ ->
-                val channel = allChannels.getOrNull(index) ?: return@ChannelAdapter
+                val channel = drawerChannels.getOrNull(index) ?: return@ChannelAdapter
                 showChannelFunctionsDialog(channel)
             }
         )
@@ -399,12 +486,14 @@ class MainActivity : AppCompatActivity() {
         rvTvDrawerChannels.layoutManager = LinearLayoutManager(this)
         rvTvDrawerChannels.adapter = drawerAdapter
         rvTvDrawerChannels.itemAnimator = null
+        rvTvDrawerChannels.setHasFixedSize(true)
         rvTvDrawerChannels.isFocusable = true
         rvTvDrawerChannels.isFocusableInTouchMode = true
 
         recyclerChannels.adapter = adapter
         recyclerChannels.itemAnimator = null
-        recyclerChannels.setItemViewCacheSize(16)
+        recyclerChannels.setHasFixedSize(true)
+        recyclerChannels.setItemViewCacheSize(if (isLowRamMode) 8 else 16)
         applyLayoutManager()
     }
 
@@ -438,8 +527,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun syncDrawerAdapter() {
         if (!::drawerAdapter.isInitialized) return
-        val items = allChannels.mapIndexed { idx, ch -> ch.toChannelItem(idx + 1) }
-        drawerAdapter.submitList(items)
+        if (drawerBouquets.isEmpty()) {
+            val items = allChannels.mapIndexed { idx, ch -> ch.toChannelItem(idx + 1) }
+            drawerAdapter.submitList(items)
+        } else {
+            applyDrawerBouquet(allChannels.getOrNull(currentIndex))
+        }
     }
 
     private fun setupListeners() {
@@ -486,6 +579,21 @@ class MainActivity : AppCompatActivity() {
                 true
             }
             popup.show()
+        }
+
+        btnRecord?.setOnClickListener {
+            val channel = allChannels.getOrNull(currentIndex) ?: return@setOnClickListener
+            toggleChannelRecording(channel)
+        }
+
+        btnReminderSwitch?.setOnClickListener {
+            val prog = pendingReminderProgram ?: return@setOnClickListener
+            reminderBanner?.visibility = View.GONE
+            pendingReminderProgram = null
+            val idx = findChannelIndexByReminder(prog)
+            if (idx >= 0) {
+                if (!isFullscreenPlayer) openChannelFullscreen(idx) else playChannel(idx, 0)
+            }
         }
 
         btnPip.setOnClickListener {
@@ -569,11 +677,17 @@ class MainActivity : AppCompatActivity() {
         }
         storage.setActivePlaylistId(active.id)
         tvStatus.text = "Загрузка: ${active.name}..."
+        val reqHeaders = buildMap {
+            active.userAgent?.takeIf { it.isNotBlank() }?.let { put("User-Agent", it) }
+            active.referer?.takeIf { it.isNotBlank() }?.let { put("Referer", it) }
+        }
         lifecycleScope.launch {
-            repository.loadPlaylist(active.url)
+            repository.loadPlaylist(active.url, reqHeaders)
                 .onSuccess { loaded ->
                     if (isFinishing || isDestroyed) return@onSuccess
-                    allChannels = loaded
+                    allChannels = loaded.channels
+                    activePlaylistUserAgent = loaded.userAgent ?: active.userAgent
+                    activePlaylistReferer = loaded.referer ?: active.referer
                     rebuildCategoryIndex()
                     syncDrawerAdapter()
                     applyChannelFilter()
@@ -608,7 +722,7 @@ class MainActivity : AppCompatActivity() {
                 syncDrawerAdapter()
                 if (isFullscreenPlayer && allChannels.isNotEmpty()) {
                     val ch = allChannels[currentIndex.mod(allChannels.size)]
-                    tvOverlayEpg.text = getCurrentProgram(ch)?.title ?: channelCategory(ch)
+                    updateOverlayEpg(ch)
                 }
                 tvStatus.text = "EPG обновлён (${loadedMap.size})"
             } catch (e: Exception) {
@@ -616,6 +730,32 @@ class MainActivity : AppCompatActivity() {
                 tvStatus.text = "Ошибка EPG: ${e.localizedMessage}"
             }
         }
+    }
+
+    private fun buildMediaSourceFactory(channel: TvChannel): DefaultMediaSourceFactory {
+        val activePlaylist = storage.getPlaylists()
+            .firstOrNull { it.id == storage.getActivePlaylistId() }
+
+        val ua = channel.userAgent?.takeIf { it.isNotBlank() }
+            ?: activePlaylistUserAgent?.takeIf { it.isNotBlank() }
+            ?: activePlaylist?.userAgent?.takeIf { it.isNotBlank() }
+            ?: "VeuxPlayer/1.0"
+
+        val ref = channel.referer?.takeIf { it.isNotBlank() }
+            ?: activePlaylistReferer?.takeIf { it.isNotBlank() }
+            ?: activePlaylist?.referer?.takeIf { it.isNotBlank() }
+
+        val headers = buildMap {
+            if (!ref.isNullOrBlank()) put("Referer", ref)
+        }
+
+        val dataSourceFactory = DefaultHttpDataSource.Factory()
+            .setUserAgent(ua)
+            .setDefaultRequestProperties(headers)
+            .setAllowCrossProtocolRedirects(true)
+
+        return DefaultMediaSourceFactory(this)
+            .setDataSourceFactory(dataSourceFactory)
     }
 
     private fun openChannelFullscreen(index: Int) {
@@ -637,6 +777,7 @@ class MainActivity : AppCompatActivity() {
         isFullscreenPlayer = false
         isTvDrawerOpen = false
         tvChannelDrawer.visibility = View.GONE
+        tvChannelNumberBadge?.visibility = View.GONE
         clockHandler.removeCallbacks(overlayHideRunnable)
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (::player.isInitialized) {
@@ -653,18 +794,65 @@ class MainActivity : AppCompatActivity() {
     private fun openTvDrawer() {
         if (allChannels.isEmpty()) return
         isTvDrawerOpen = true
-        drawerSelectedIndex = currentIndex.mod(allChannels.size)
         clockHandler.removeCallbacks(overlayHideRunnable)
         hidePlayerOverlays()
         tvChannelDrawer.visibility = View.VISIBLE
-        drawerAdapter.setActiveIndex(drawerSelectedIndex)
+        rebuildDrawerBouquets(allChannels.getOrNull(currentIndex))
+    }
+
+    private fun rebuildDrawerBouquets(preferredChannel: TvChannel? = null) {
+        drawerBouquets = listOf("Все каналы") + categories
+        val targetCategory = preferredChannel?.let { channelCategory(it) }
+        drawerBouquetIndex = targetCategory
+            ?.let { cat -> drawerBouquets.indexOfFirst { it == cat }.takeIf { it >= 0 } }
+            ?: 0
+        applyDrawerBouquet(preferredChannel)
+    }
+
+    private fun applyDrawerBouquet(focusChannel: TvChannel? = null) {
+        if (drawerBouquets.isEmpty()) {
+            drawerBouquets = listOf("Все каналы")
+            drawerBouquetIndex = 0
+        }
+        val bouquet = drawerBouquets[drawerBouquetIndex.mod(drawerBouquets.size)]
+        drawerChannels = if (bouquet == "Все каналы") {
+            allChannels
+        } else {
+            categoryMap[bouquet].orEmpty()
+        }
+
+        tvDrawerCategory?.text = "◄ $bouquet (${drawerChannels.size}) ►"
+
+        val items = drawerChannels.map { ch ->
+            val globalIdx = allChannels.indexOf(ch).takeIf { it >= 0 } ?: 0
+            ch.toChannelItem(globalIdx + 1)
+        }
+        drawerAdapter.submitList(items)
+
+        val selectedPos = focusChannel
+            ?.let { target -> drawerChannels.indexOfFirst { it.url == target.url && it.name == target.name } }
+            ?.takeIf { it >= 0 }
+            ?: 0
+
+        drawerSelectedIndex = selectedPos
+        val activePos = allChannels.getOrNull(currentIndex)?.let { activeCh ->
+            drawerChannels.indexOfFirst { it.url == activeCh.url && it.name == activeCh.name }
+        } ?: -1
+        drawerAdapter.setActiveIndex(activePos)
         focusDrawerIndex(drawerSelectedIndex)
     }
 
+    private fun switchDrawerBouquet(delta: Int) {
+        if (drawerBouquets.isEmpty()) return
+        val currentFocused = drawerChannels.getOrNull(drawerSelectedIndex)
+        drawerBouquetIndex = (drawerBouquetIndex + delta).mod(drawerBouquets.size)
+        applyDrawerBouquet(currentFocused)
+    }
+
     private fun moveTvDrawerSelection(delta: Int) {
-        if (allChannels.isEmpty()) return
+        if (drawerChannels.isEmpty()) return
         val prev = drawerSelectedIndex
-        drawerSelectedIndex = (drawerSelectedIndex + delta).mod(allChannels.size)
+        drawerSelectedIndex = (drawerSelectedIndex + delta).mod(drawerChannels.size)
         drawerAdapter.setActiveIndex(drawerSelectedIndex)
         rvTvDrawerChannels.scrollToPosition(drawerSelectedIndex)
         rvTvDrawerChannels.post {
@@ -697,19 +885,37 @@ class MainActivity : AppCompatActivity() {
         playChannel(currentIndex + delta, delta)
     }
 
+    private fun recallPreviousChannel() {
+        val prev = previousChannelIndex ?: return
+        if (prev in allChannels.indices && prev != currentIndex) {
+            playChannel(prev, 0)
+        }
+    }
+
     private fun playChannel(index: Int, direction: Int) {
-        currentIndex = index.mod(allChannels.size)
+        if (allChannels.isEmpty()) return
+        val targetIndex = index.mod(allChannels.size)
+        if (targetIndex != currentIndex) {
+            previousChannelIndex = currentIndex
+        }
+        currentIndex = targetIndex
         val ch = allChannels[currentIndex]
         tvPlayerError.visibility = View.GONE
 
         trackSelector.parameters = trackSelector.buildUponParameters()
-            .clearVideoSizeConstraints()
+            .apply {
+                if (isLowRamMode) {
+                    setMaxVideoSize(1280, 720)
+                } else {
+                    clearVideoSizeConstraints()
+                }
+            }
             .setForceHighestSupportedBitrate(false)
             .build()
 
         playerView.animate().cancel()
         playerView.translationX = 0f
-        if (direction != 0) {
+        if (!isLowRamMode && direction != 0) {
             playerView.alpha = 0.65f
             playerView.animate().alpha(1f).setDuration(80L).start()
         } else {
@@ -717,7 +923,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         tvOverlayTitle.text = "${currentIndex + 1}. ${ch.name}"
-        tvOverlayEpg.text = getCurrentProgram(ch)?.title ?: channelCategory(ch)
+        updateOverlayEpg(ch)
         if (!ch.logo.isNullOrBlank()) {
             ivOverlayLogo.visibility = View.VISIBLE
             ivOverlayLogo.load(ch.logo) { crossfade(false) }
@@ -725,11 +931,111 @@ class MainActivity : AppCompatActivity() {
             ivOverlayLogo.visibility = View.GONE
         }
 
+        val mediaSource = buildMediaSourceFactory(ch).createMediaSource(MediaItem.fromUri(ch.url))
         player.stop()
-        player.setMediaItem(MediaItem.fromUri(ch.url))
+        player.setMediaSource(mediaSource)
         player.prepare()
         player.play()
         showPlayerOverlays(zapOnly = direction != 0)
+    }
+
+    private fun toggleChannelRecording(channel: TvChannel) {
+        if (recordingManager.isRecording) {
+            recordingManager.stopRecording()
+            updateRecordButtonLabel()
+            Toast.makeText(this, "Остановка записи...", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val fileName = recordingManager.buildDefaultFileName(channel.name)
+        if (isLowRamMode) {
+            val outFile = File(getExternalFilesDir("Recordings"), fileName)
+            startChannelRecordingToFile(outFile, channel)
+        } else {
+            pendingRecordChannel = channel
+            try {
+                createRecordingDocumentLauncher.launch(fileName)
+            } catch (_: Exception) {
+                val outFile = File(getExternalFilesDir("Recordings"), fileName)
+                startChannelRecordingToFile(outFile, channel)
+            }
+        }
+    }
+
+    private fun startChannelRecordingToUri(uri: Uri, channel: TvChannel) {
+        val activePlaylist = storage.getPlaylists()
+            .firstOrNull { it.id == storage.getActivePlaylistId() }
+        val ua = channel.userAgent ?: activePlaylistUserAgent ?: activePlaylist?.userAgent
+        val ref = channel.referer ?: activePlaylistReferer ?: activePlaylist?.referer
+
+        recordingManager.startRecordingToUri(
+            scope = lifecycleScope,
+            uri = uri,
+            channel = channel,
+            userAgent = ua,
+            referer = ref,
+            onStatus = { msg ->
+                runOnUiThread { Toast.makeText(this, msg, Toast.LENGTH_LONG).show() }
+            },
+            onFinished = { msg ->
+                runOnUiThread {
+                    updateRecordButtonLabel()
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                }
+            }
+        )
+        updateRecordButtonLabel()
+        Toast.makeText(this, "Запись началась: ${channel.name}", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun startChannelRecordingToFile(file: File, channel: TvChannel) {
+        val activePlaylist = storage.getPlaylists()
+            .firstOrNull { it.id == storage.getActivePlaylistId() }
+        val ua = channel.userAgent ?: activePlaylistUserAgent ?: activePlaylist?.userAgent
+        val ref = channel.referer ?: activePlaylistReferer ?: activePlaylist?.referer
+
+        recordingManager.startRecordingToFile(
+            scope = lifecycleScope,
+            targetFile = file,
+            channel = channel,
+            userAgent = ua,
+            referer = ref,
+            onStatus = { msg ->
+                runOnUiThread { Toast.makeText(this, msg, Toast.LENGTH_LONG).show() }
+            },
+            onFinished = { msg ->
+                runOnUiThread {
+                    updateRecordButtonLabel()
+                    Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                }
+            }
+        )
+        updateRecordButtonLabel()
+        Toast.makeText(this, "Запись в ${file.name}", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun appendDigitKey(digit: Int) {
+        if (allChannels.isEmpty() || digitBuffer.length >= 4) return
+        digitBuffer.append(digit)
+        tvChannelNumberBadge?.apply {
+            text = digitBuffer.toString()
+            visibility = View.VISIBLE
+        }
+        clockHandler.removeCallbacks(digitCommitRunnable)
+        clockHandler.postDelayed(digitCommitRunnable, 1_100L)
+    }
+
+    private fun commitDigitBuffer() {
+        val raw = digitBuffer.toString()
+        digitBuffer.clear()
+        tvChannelNumberBadge?.visibility = View.GONE
+
+        val targetNumber = raw.toIntOrNull() ?: return
+        val idx = targetNumber - 1
+        if (idx in allChannels.indices) {
+            playChannel(idx, 0)
+        } else {
+            Toast.makeText(this, "Канал $targetNumber не найден", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun seekBySeconds(deltaSeconds: Int) {
@@ -757,11 +1063,20 @@ class MainActivity : AppCompatActivity() {
         if (isInPipMode()) return
         isZapOverlayOnly = zapOnly
         updateClock()
+        if (allChannels.isNotEmpty()) {
+            updateOverlayEpg(allChannels[currentIndex.mod(allChannels.size)])
+        }
         topOverlay.visibility = View.VISIBLE
 
         val hideRightButtons = zapOnly || isTelevision(this)
         val showPip = !hideRightButtons && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
 
+        btnRecord?.let { recBtn ->
+            val showRec = !zapOnly
+            recBtn.visibility = if (showRec) View.VISIBLE else View.GONE
+            setOverlayButtonState(recBtn, showRec)
+            updateRecordButtonLabel()
+        }
         btnPip.visibility = if (showPip) View.VISIBLE else View.GONE
         btnAspectRatio.visibility = if (hideRightButtons) View.GONE else View.VISIBLE
         btnExitFullscreen.visibility = if (hideRightButtons) View.GONE else View.VISIBLE
@@ -777,6 +1092,7 @@ class MainActivity : AppCompatActivity() {
 
         if (!hideRightButtons) {
             updatePipButtonLabel()
+            btnRecord?.bringToFront()
             btnPip.bringToFront()
             btnAspectRatio.bringToFront()
             btnExitFullscreen.bringToFront()
@@ -793,6 +1109,7 @@ class MainActivity : AppCompatActivity() {
         isZapOverlayOnly = false
         topOverlay.visibility = View.GONE
         phoneSwitchOverlay.visibility = View.GONE
+        btnRecord?.let { setOverlayButtonState(it, false) }
         setOverlayButtonState(btnPip, false)
         setOverlayButtonState(btnAspectRatio, false)
         setOverlayButtonState(btnExitFullscreen, false)
@@ -855,14 +1172,56 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun getCurrentProgram(ch: TvChannel): EpgProgram? {
+    private fun getCurrentProgram(ch: TvChannel): EpgProgram? =
+        getCurrentAndNextProgram(ch).first
+
+    private fun getCurrentAndNextProgram(ch: TvChannel): Pair<EpgProgram?, EpgProgram?> {
         val now = System.currentTimeMillis()
         val keys = listOfNotNull(ch.tvgId, ch.tvgName, ch.name).map { it.lowercase(Locale.US) }
         for (k in keys) {
-            val prog = epgMap[k]?.firstOrNull { now in it.startMillis..it.endMillis }
-            if (prog != null) return prog
+            val list = epgMap[k].orEmpty()
+            if (list.isEmpty()) continue
+            val sorted = list.sortedBy { it.startMillis }
+            val currentIdx = sorted.indexOfFirst { now in it.startMillis..it.endMillis }
+            if (currentIdx >= 0) {
+                return sorted[currentIdx] to sorted.getOrNull(currentIdx + 1)
+            }
+            val upcoming = sorted.firstOrNull { it.startMillis > now }
+            if (upcoming != null) return null to upcoming
         }
-        return null
+        return null to null
+    }
+
+    private fun updateOverlayEpg(ch: TvChannel) {
+        val (current, next) = getCurrentAndNextProgram(ch)
+        val tz = TimeZone.getTimeZone(storage.getTimeZoneId())
+        val fmt = SimpleDateFormat("HH:mm", Locale("ru")).apply { timeZone = tz }
+
+        if (current != null && current.endMillis > current.startMillis) {
+            val now = System.currentTimeMillis()
+            val progress = (((now - current.startMillis).toDouble() /
+                (current.endMillis - current.startMillis).toDouble()) * 100.0)
+                .toInt()
+                .coerceIn(0, 100)
+
+            tvOverlayEpg.text = "${fmt.format(Date(current.startMillis))} ${current.title}"
+            pbOverlayEpg?.apply {
+                visibility = View.VISIBLE
+                this.progress = progress
+            }
+        } else {
+            tvOverlayEpg.text = channelCategory(ch)
+            pbOverlayEpg?.visibility = View.GONE
+        }
+
+        if (next != null) {
+            tvOverlayNextEpg?.apply {
+                visibility = View.VISIBLE
+                text = "Далее: ${fmt.format(Date(next.startMillis))} ${next.title}"
+            }
+        } else {
+            tvOverlayNextEpg?.visibility = View.GONE
+        }
     }
 
     private fun getProgramsForRange(ch: TvChannel, days: Int): List<EpgProgram> {
@@ -887,13 +1246,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showChannelFunctionsDialog(channel: TvChannel) {
-        val options = arrayOf("Свойства", "Программа передач этого канала")
+        val recLabel = if (recordingManager.isRecording) "Остановить запись (PVR)" else "Записать эфир (PVR)"
+        val options = arrayOf("Свойства", "Программа передач этого канала", recLabel)
         AlertDialog.Builder(this)
             .setTitle(channel.name)
             .setItems(options) { _, which ->
                 when (which) {
                     0 -> showChannelPropertiesDialog(channel)
                     1 -> showEpgScheduleDialog(channel, initialDays = 1)
+                    2 -> toggleChannelRecording(channel)
                 }
             }
             .show()
@@ -942,8 +1303,10 @@ class MainActivity : AppCompatActivity() {
 
         val audioSummary = if (audioTracks.isEmpty()) "Русский / по умолчанию" else audioTracks.joinToString("; ")
         val subtitleSummary = if (subtitleTracks.isEmpty()) "Отключены" else subtitleTracks.joinToString("; ")
+        val modeLabel = if (isLowRamMode) "Лёгкий (<=720p)" else "Стандартный"
 
         val message = buildString {
+            appendLine("Режим: $modeLabel")
             appendLine("Качество: Авто (ABR, $bitrateKbps)")
             appendLine("Видео: $resolution, $fps")
             appendLine("Скорость: $speed")
@@ -1080,7 +1443,55 @@ class MainActivity : AppCompatActivity() {
             .setTitle(program.title)
             .setMessage("$period\n\n$desc")
             .setPositiveButton("OK", null)
+            .setNeutralButton("Напомнить") { _, _ ->
+                val key = "${program.channelId}_${program.startMillis}"
+                if (reminders.none { "${it.channelId}_${it.startMillis}" == key }) {
+                    reminders.add(program)
+                }
+                Toast.makeText(this, "Напоминание добавлено: ${program.title}", Toast.LENGTH_SHORT).show()
+            }
             .show()
+    }
+
+    private fun findChannelIndexByReminder(program: EpgProgram): Int {
+        val target = program.channelId.lowercase(Locale.US)
+        return allChannels.indexOfFirst { ch ->
+            listOfNotNull(ch.tvgId, ch.tvgName, ch.name)
+                .any { it.lowercase(Locale.US) == target }
+        }
+    }
+
+    private fun checkDueReminders() {
+        if (reminders.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val due = reminders.firstOrNull { prog ->
+            val key = "${prog.channelId}_${prog.startMillis}"
+            key !in notifiedReminderKeys && now >= prog.startMillis - 15_000L && now <= prog.endMillis
+        } ?: return
+
+        notifiedReminderKeys.add("${due.channelId}_${due.startMillis}")
+        pendingReminderProgram = due
+
+        if (isFullscreenPlayer) {
+            tvReminderText?.text = "Скоро эфир: ${due.title}"
+            reminderBanner?.visibility = View.VISIBLE
+            clockHandler.postDelayed({
+                if (pendingReminderProgram == due) {
+                    reminderBanner?.visibility = View.GONE
+                    pendingReminderProgram = null
+                }
+            }, 12_000L)
+        } else {
+            val idx = findChannelIndexByReminder(due)
+            AlertDialog.Builder(this)
+                .setTitle("Напоминание EPG")
+                .setMessage("Начинается: ${due.title}")
+                .setPositiveButton("Переключить") { _, _ ->
+                    if (idx >= 0) openChannelFullscreen(idx)
+                }
+                .setNegativeButton("Позже", null)
+                .show()
+        }
     }
 
     private fun showPlaylistsDialog() {
@@ -1427,7 +1838,9 @@ class MainActivity : AppCompatActivity() {
                     KeyEvent.KEYCODE_DPAD_LEFT,
                     KeyEvent.KEYCODE_DPAD_RIGHT,
                     KeyEvent.KEYCODE_CHANNEL_UP,
-                    KeyEvent.KEYCODE_CHANNEL_DOWN -> true
+                    KeyEvent.KEYCODE_CHANNEL_DOWN,
+                    KeyEvent.KEYCODE_LAST_CHANNEL -> true
+                    in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> true
                     else -> super.dispatchKeyEvent(event)
                 }
             }
@@ -1437,6 +1850,14 @@ class MainActivity : AppCompatActivity() {
                     return when (event.keyCode) {
                         KeyEvent.KEYCODE_BACK -> {
                             closeTvDrawer()
+                            true
+                        }
+                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                            switchDrawerBouquet(-1)
+                            true
+                        }
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                            switchDrawerBouquet(1)
                             true
                         }
                         KeyEvent.KEYCODE_DPAD_UP -> {
@@ -1450,17 +1871,21 @@ class MainActivity : AppCompatActivity() {
                         KeyEvent.KEYCODE_DPAD_CENTER,
                         KeyEvent.KEYCODE_ENTER,
                         KeyEvent.KEYCODE_NUMPAD_ENTER -> {
-                            if (allChannels.isEmpty()) return true
-                            val target = drawerSelectedIndex.mod(allChannels.size)
-                            val channel = allChannels.getOrNull(target)
+                            if (drawerChannels.isEmpty()) return true
+                            val targetPos = drawerSelectedIndex.mod(drawerChannels.size)
+                            val channel = drawerChannels.getOrNull(targetPos) ?: return true
+                            val realIdx = allChannels.indexOf(channel).takeIf { it >= 0 } ?: return true
                             val now = SystemClock.elapsedRealtime()
                             val isLong = event.isLongPress || (event.repeatCount > 0 && now - lastLongPressHandledAt > 450L)
-                            if (isLong && channel != null) {
+                            if (isLong) {
                                 lastLongPressHandledAt = now
                                 showChannelFunctionsDialog(channel)
                             } else if (event.repeatCount == 0) {
+                                val isSameChannel = realIdx == currentIndex
                                 closeTvDrawer()
-                                playChannel(target, 0)
+                                if (!isSameChannel) {
+                                    playChannel(realIdx, 0)
+                                }
                             }
                             true
                         }
@@ -1468,30 +1893,38 @@ class MainActivity : AppCompatActivity() {
                     }
                 }
 
-                return when (event.keyCode) {
-                    KeyEvent.KEYCODE_DPAD_CENTER,
-                    KeyEvent.KEYCODE_ENTER,
-                    KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                return when {
+                    event.keyCode in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> {
+                        appendDigitKey(event.keyCode - KeyEvent.KEYCODE_0)
+                        true
+                    }
+                    event.keyCode == KeyEvent.KEYCODE_LAST_CHANNEL -> {
+                        recallPreviousChannel()
+                        true
+                    }
+                    event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
+                        event.keyCode == KeyEvent.KEYCODE_ENTER ||
+                        event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER -> {
                         openTvDrawer()
                         true
                     }
-                    KeyEvent.KEYCODE_CHANNEL_UP,
-                    KeyEvent.KEYCODE_DPAD_UP -> {
+                    event.keyCode == KeyEvent.KEYCODE_CHANNEL_UP ||
+                        event.keyCode == KeyEvent.KEYCODE_DPAD_UP -> {
                         switchChannel(1)
                         true
                     }
-                    KeyEvent.KEYCODE_CHANNEL_DOWN,
-                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                    event.keyCode == KeyEvent.KEYCODE_CHANNEL_DOWN ||
+                        event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN -> {
                         switchChannel(-1)
                         true
                     }
-                    KeyEvent.KEYCODE_DPAD_LEFT,
-                    KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                    event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT ||
+                        event.keyCode == KeyEvent.KEYCODE_MEDIA_REWIND -> {
                         seekBySeconds(-10)
                         true
                     }
-                    KeyEvent.KEYCODE_DPAD_RIGHT,
-                    KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                    event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT ||
+                        event.keyCode == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
                         seekBySeconds(10)
                         true
                     }
@@ -1503,6 +1936,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        recordingManager.stopRecording()
         if (isDownloadReceiverRegistered) {
             try {
                 unregisterReceiver(downloadReceiver)
@@ -1512,6 +1946,8 @@ class MainActivity : AppCompatActivity() {
         }
         clockHandler.removeCallbacks(clockRunnable)
         clockHandler.removeCallbacks(overlayHideRunnable)
+        clockHandler.removeCallbacks(digitCommitRunnable)
+        clockHandler.removeCallbacks(reminderCheckRunnable)
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (::player.isInitialized) {
             player.release()
