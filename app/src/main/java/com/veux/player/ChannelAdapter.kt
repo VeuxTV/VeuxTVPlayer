@@ -150,4 +150,3 @@ class ChannelAdapter(
         }
     }
 }
-```[cite: 13]
