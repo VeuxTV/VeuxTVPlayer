@@ -129,4 +129,3 @@ class AppStorage(context: Context) {
             ""
     }
 }
-```[cite: 14]
