@@ -11,14 +11,6 @@ data class TvChannel(
     val referer: String? = null
 )
 
-data class TvChannelItem(
-    val number: Int,
-    val name: String,
-    val url: String,
-    val logo: String? = null,
-    val epgTitle: String? = null
-)
-
 data class PlaylistEntry(
     val id: String,
     val name: String,
