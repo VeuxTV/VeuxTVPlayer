@@ -147,6 +147,7 @@ class MainActivity : AppCompatActivity() {
     private var isZapOverlayOnly = false
     private var epgMap: Map<String, List<EpgProgram>> = emptyMap()
     private var lastLongPressHandledAt = 0L
+    private var drawerLongPressConsumed = false
 
     private val digitBuffer = StringBuilder()
     private val digitCommitRunnable = Runnable { commitDigitBuffer() }
@@ -712,22 +713,41 @@ class MainActivity : AppCompatActivity() {
         if (url.isBlank()) return
         storage.setEpgUrl(url)
         tvStatus.text = "Обновление EPG..."
+
+        val allowedKeys = allChannels
+            .flatMap { listOfNotNull(it.tvgId, it.tvgName, it.name) }
+            .map { it.lowercase(Locale.US) }
+            .toSet()
+
         lifecycleScope.launch {
             try {
-                val loadedMap = EpgParser.loadEpg(applicationContext, url)
+                val loadedMap = EpgParser.loadEpg(
+                    context = applicationContext,
+                    epgUrl = url,
+                    allowedChannelKeys = allowedKeys,
+                    isLowMemory = isLowRamMode
+                )
                 if (isFinishing || isDestroyed) return@launch
-                epgMap = loadedMap
-                storage.setLastEpgUpdate(System.currentTimeMillis())
-                applyLayoutManager()
-                syncDrawerAdapter()
-                if (isFullscreenPlayer && allChannels.isNotEmpty()) {
-                    val ch = allChannels[currentIndex.mod(allChannels.size)]
-                    updateOverlayEpg(ch)
+                if (loadedMap.isNotEmpty()) {
+                    epgMap = loadedMap
+                    storage.setLastEpgUpdate(System.currentTimeMillis())
+                    adapter.submitList(displayedChannels.mapIndexed { idx, ch -> ch.toChannelItem(idx + 1) })
+                    syncDrawerAdapter()
+                    if (isFullscreenPlayer && allChannels.isNotEmpty()) {
+                        val ch = allChannels[currentIndex.mod(allChannels.size)]
+                        updateOverlayEpg(ch)
+                    }
+                    tvStatus.text = "EPG обновлён (${loadedMap.size})"
+                } else {
+                    tvStatus.text = "EPG пуст, сохранён предыдущий"
                 }
-                tvStatus.text = "EPG обновлён (${loadedMap.size})"
             } catch (e: Exception) {
                 if (isFinishing || isDestroyed) return@launch
-                tvStatus.text = "Ошибка EPG: ${e.localizedMessage}"
+                tvStatus.text = if (epgMap.isNotEmpty()) {
+                    "Ошибка EPG (используется кэш)"
+                } else {
+                    "Ошибка EPG: ${e.localizedMessage ?: "сбой загрузки"}"
+                }
             }
         }
     }
@@ -762,6 +782,7 @@ class MainActivity : AppCompatActivity() {
         if (allChannels.isEmpty()) return
         isFullscreenPlayer = true
         isTvDrawerOpen = false
+        drawerLongPressConsumed = false
         tvChannelDrawer.visibility = View.GONE
         catalogContainer.visibility = View.GONE
         playerContainer.visibility = View.VISIBLE
@@ -776,6 +797,7 @@ class MainActivity : AppCompatActivity() {
     private fun exitFullscreenToList() {
         isFullscreenPlayer = false
         isTvDrawerOpen = false
+        drawerLongPressConsumed = false
         tvChannelDrawer.visibility = View.GONE
         tvChannelNumberBadge?.visibility = View.GONE
         clockHandler.removeCallbacks(overlayHideRunnable)
@@ -794,6 +816,7 @@ class MainActivity : AppCompatActivity() {
     private fun openTvDrawer() {
         if (allChannels.isEmpty()) return
         isTvDrawerOpen = true
+        drawerLongPressConsumed = false
         clockHandler.removeCallbacks(overlayHideRunnable)
         hidePlayerOverlays()
         tvChannelDrawer.visibility = View.VISIBLE
@@ -876,6 +899,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun closeTvDrawer() {
         isTvDrawerOpen = false
+        drawerLongPressConsumed = false
         tvChannelDrawer.visibility = View.GONE
         showPlayerOverlays(zapOnly = false)
     }
@@ -1496,6 +1520,16 @@ class MainActivity : AppCompatActivity() {
 
     private fun showPlaylistsDialog() {
         val list = storage.getPlaylists().toMutableList()
+        if (list.isEmpty()) {
+            AlertDialog.Builder(this)
+                .setTitle("Плейлисты")
+                .setMessage("Список пуст")
+                .setPositiveButton("Добавить") { _, _ -> showAddPlaylistDialog() }
+                .setNegativeButton("Закрыть", null)
+                .show()
+            return
+        }
+
         val names = list.map { it.name }.toTypedArray()
         AlertDialog.Builder(this)
             .setTitle("Плейлисты")
@@ -1504,12 +1538,67 @@ class MainActivity : AppCompatActivity() {
                 loadPlaylist()
             }
             .setPositiveButton("Добавить") { _, _ -> showAddPlaylistDialog() }
+            .setNegativeButton("Редактировать") { _, _ -> showSelectPlaylistToEditDialog() }
             .setNeutralButton("Удалить активный") { _, _ ->
                 val activeId = storage.getActivePlaylistId()
                 val updated = list.filterNot { it.id == activeId }
                 storage.savePlaylists(updated)
+                storage.setActivePlaylistId(updated.firstOrNull()?.id.orEmpty())
                 loadPlaylist()
             }
+            .show()
+    }
+
+    private fun showSelectPlaylistToEditDialog() {
+        val list = storage.getPlaylists()
+        if (list.isEmpty()) return
+        val labels = list.map { "${it.name} — ${it.url}" }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Выберите плейлист")
+            .setItems(labels) { _, which -> showEditPlaylistDialog(list[which]) }
+            .setNegativeButton("Отмена", null)
+            .show()
+    }
+
+    private fun showEditPlaylistDialog(entry: PlaylistEntry) {
+        val pad = (16 * resources.displayMetrics.density).toInt()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad / 2, pad, 0)
+        }
+        val etName = EditText(this).apply {
+            hint = "Название"
+            setText(entry.name)
+        }
+        val etUrl = EditText(this).apply {
+            hint = "Ссылка .m3u"
+            setText(entry.url)
+        }
+        container.addView(etName)
+        container.addView(etUrl)
+
+        AlertDialog.Builder(this)
+            .setTitle("Редактировать плейлист")
+            .setView(container)
+            .setPositiveButton("Сохранить") { _, _ ->
+                val newUrl = etUrl.text.toString().trim()
+                if (newUrl.isEmpty()) {
+                    Toast.makeText(this, "Ссылка не может быть пустой", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                val updatedEntry = entry.copy(
+                    name = etName.text.toString().trim().ifBlank { "Плейлист" },
+                    url = newUrl
+                )
+                val updatedList = storage.getPlaylists().map { if (it.id == entry.id) updatedEntry else it }
+                storage.savePlaylists(updatedList)
+                if (storage.getActivePlaylistId() == entry.id) {
+                    loadPlaylist()
+                } else {
+                    Toast.makeText(this, "Плейлист обновлён", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("Отмена", null)
             .show()
     }
 
@@ -1575,7 +1664,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun checkForUpdates(showNoUpdateDialog: Boolean) {
-        val manifestUrl = storage.getUpdateManifestUrl()
+        val manifestUrl = storage.getUpdateManifestUrl().trim()
+        val scheme = Uri.parse(manifestUrl).scheme?.lowercase(Locale.US)
+        if (scheme != "http" && scheme != "https") {
+            if (showNoUpdateDialog) {
+                Toast.makeText(this, "Некорректная ссылка обновлений", Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
+
         lifecycleScope.launch {
             val result = withContext(Dispatchers.IO) {
                 runCatching {
@@ -1829,6 +1926,28 @@ class MainActivity : AppCompatActivity() {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (isFullscreenPlayer) {
             if (event.action == KeyEvent.ACTION_UP) {
+                if (isTvDrawerOpen) {
+                    when (event.keyCode) {
+                        KeyEvent.KEYCODE_DPAD_CENTER,
+                        KeyEvent.KEYCODE_ENTER,
+                        KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                            if (drawerLongPressConsumed) {
+                                drawerLongPressConsumed = false
+                                return true
+                            }
+                            if (drawerChannels.isEmpty()) return true
+                            val targetPos = drawerSelectedIndex.mod(drawerChannels.size)
+                            val channel = drawerChannels.getOrNull(targetPos) ?: return true
+                            val realIdx = allChannels.indexOf(channel).takeIf { it >= 0 } ?: return true
+                            val isSameChannel = realIdx == currentIndex
+                            closeTvDrawer()
+                            if (!isSameChannel) {
+                                playChannel(realIdx, 0)
+                            }
+                            return true
+                        }
+                    }
+                }
                 return when (event.keyCode) {
                     KeyEvent.KEYCODE_DPAD_CENTER,
                     KeyEvent.KEYCODE_ENTER,
@@ -1874,18 +1993,13 @@ class MainActivity : AppCompatActivity() {
                             if (drawerChannels.isEmpty()) return true
                             val targetPos = drawerSelectedIndex.mod(drawerChannels.size)
                             val channel = drawerChannels.getOrNull(targetPos) ?: return true
-                            val realIdx = allChannels.indexOf(channel).takeIf { it >= 0 } ?: return true
                             val now = SystemClock.elapsedRealtime()
-                            val isLong = event.isLongPress || (event.repeatCount > 0 && now - lastLongPressHandledAt > 450L)
+                            val isLong = event.isLongPress ||
+                                (event.repeatCount > 0 && now - lastLongPressHandledAt > 450L)
                             if (isLong) {
+                                drawerLongPressConsumed = true
                                 lastLongPressHandledAt = now
                                 showChannelFunctionsDialog(channel)
-                            } else if (event.repeatCount == 0) {
-                                val isSameChannel = realIdx == currentIndex
-                                closeTvDrawer()
-                                if (!isSameChannel) {
-                                    playChannel(realIdx, 0)
-                                }
                             }
                             true
                         }
