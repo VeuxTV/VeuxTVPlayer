@@ -19,6 +19,9 @@ class RecordingManager(private val context: Context) {
     private var job: Job? = null
 
     @Volatile
+    private var activeConnection: HttpURLConnection? = null
+
+    @Volatile
     var isRecording: Boolean = false
         private set
 
@@ -51,18 +54,26 @@ class RecordingManager(private val context: Context) {
 
             try {
                 if (channel.url.contains(".m3u8", ignoreCase = true)) {
-                    onStatus("HLS-поток: запись сырого потока может быть нестабильной")
+                    onStatus("HLS-поток: прямая запись может вернуть 0 МБ")
                 }
 
                 connection = (URL(channel.url).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 12_000
                     readTimeout = 15_000
                     requestMethod = "GET"
+                    instanceFollowRedirects = true
                     setRequestProperty("User-Agent", channel.userAgent ?: userAgent ?: "VeuxPlayer/1.0")
+                    setRequestProperty("Accept", "*/*")
                     val ref = channel.referer ?: referer
                     if (!ref.isNullOrBlank()) {
                         setRequestProperty("Referer", ref)
                     }
+                }
+                activeConnection = connection
+
+                val code = connection.responseCode
+                if (code !in 200..299) {
+                    error("HTTP $code")
                 }
 
                 output = context.contentResolver.openOutputStream(uri, "w")
@@ -80,11 +91,22 @@ class RecordingManager(private val context: Context) {
                         out.flush()
                     }
                 }
-                val mb = totalBytes / (1024.0 * 1024.0)
-                onFinished(String.format(Locale.US, "Запись сохранена (%.1f МБ)", mb))
+
+                if (totalBytes <= 0L) {
+                    cleanupEmptyUri(uri)
+                    onFinished("Поток не передал данные (0.0 МБ) — возможно, HLS или защита источника")
+                } else {
+                    val mb = totalBytes / (1024.0 * 1024.0)
+                    onFinished(String.format(Locale.US, "Запись сохранена (%.1f МБ)", mb))
+                }
             } catch (e: Exception) {
+                if (totalBytes <= 0L) {
+                    cleanupEmptyUri(uri)
+                }
                 if (isRecording) {
                     onFinished("Запись прервана: ${e.localizedMessage ?: "ошибка сети"}")
+                } else if (totalBytes <= 0L) {
+                    onFinished("Запись не удалась: данные не получены (0.0 МБ)")
                 } else {
                     val mb = totalBytes / (1024.0 * 1024.0)
                     onFinished(String.format(Locale.US, "Запись остановлена (%.1f МБ)", mb))
@@ -92,11 +114,15 @@ class RecordingManager(private val context: Context) {
             } finally {
                 isRecording = false
                 activeChannelName = null
+                activeConnection = null
                 try {
                     output?.close()
                 } catch (_: Exception) {
                 }
-                connection?.disconnect()
+                try {
+                    connection?.disconnect()
+                } catch (_: Exception) {
+                }
             }
         }
     }
@@ -124,7 +150,23 @@ class RecordingManager(private val context: Context) {
 
     fun stopRecording() {
         isRecording = false
+        try {
+            activeConnection?.disconnect()
+        } catch (_: Exception) {
+        }
+        activeConnection = null
         job?.cancel()
         job = null
+    }
+
+    private fun cleanupEmptyUri(uri: Uri) {
+        try {
+            if (uri.scheme == "file") {
+                uri.path?.let { File(it).delete() }
+            } else {
+                context.contentResolver.delete(uri, null, null)
+            }
+        } catch (_: Exception) {
+        }
     }
 }
