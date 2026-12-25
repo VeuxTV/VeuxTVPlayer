@@ -24,8 +24,10 @@ import java.util.zip.ZipException
 
 object EpgParser {
     private const val MAX_PROGRAMS_PER_CHANNEL = 160
+    private const val LOW_RAM_MAX_PROGRAMS_PER_CHANNEL = 60
     private const val PAST_WINDOW_MS = 2L * 60 * 60 * 1000L
     private const val FUTURE_WINDOW_MS = 36L * 60 * 60 * 1000L
+    private const val LOW_RAM_FUTURE_WINDOW_MS = 12L * 60 * 60 * 1000L
 
     private fun newDateFormat(pattern: String): SimpleDateFormat =
         SimpleDateFormat(pattern, Locale.US).apply {
@@ -46,11 +48,14 @@ object EpgParser {
         try {
             downloadWithRetry(epgUrl, tempDownload)
             unpackSmart(tempDownload, xmlFile, epgUrl)
+            if (!xmlFile.exists() || xmlFile.length() == 0L) {
+                throw IOException("Не удалось подготовить файл EPG")
+            }
             parseXmlFile(
                 xmlFile = xmlFile,
                 allowedKeys = allowedChannelKeys,
-                futureWindowMs = if (isLowMemory) 24L * 60 * 60 * 1000L else FUTURE_WINDOW_MS,
-                maxPerChannel = if (isLowMemory) 90 else MAX_PROGRAMS_PER_CHANNEL
+                futureWindowMs = if (isLowMemory) LOW_RAM_FUTURE_WINDOW_MS else FUTURE_WINDOW_MS,
+                maxPerChannel = if (isLowMemory) LOW_RAM_MAX_PROGRAMS_PER_CHANNEL else MAX_PROGRAMS_PER_CHANNEL
             )
         } finally {
             if (tempDownload.exists()) tempDownload.delete()
@@ -120,7 +125,10 @@ object EpgParser {
 
         if (looksLikeGz) {
             try {
-                copyStream(GZIPInputStream(BufferedInputStream(FileInputStream(downloadFile), 32 * 1024)), xmlFile)
+                copyStream(
+                    GZIPInputStream(BufferedInputStream(FileInputStream(downloadFile), 32 * 1024)),
+                    xmlFile
+                )
                 return
             } catch (_: ZipException) {
             } catch (_: IOException) {
@@ -135,6 +143,7 @@ object EpgParser {
     }
 
     private fun copyStream(input: InputStream, target: File) {
+        target.parentFile?.mkdirs()
         input.use { src ->
             BufferedOutputStream(FileOutputStream(target), 32 * 1024).use { dst ->
                 val buf = ByteArray(32 * 1024)
