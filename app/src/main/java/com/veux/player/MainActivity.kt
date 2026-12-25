@@ -148,6 +148,9 @@ class MainActivity : AppCompatActivity() {
     private var epgMap: Map<String, List<EpgProgram>> = emptyMap()
     private var lastLongPressHandledAt = 0L
     private var drawerLongPressConsumed = false
+    private var drawerOpenedAtMs = 0L
+    private var skipDrawerActionUpOnce = false
+
 
     private val digitBuffer = StringBuilder()
     private val digitCommitRunnable = Runnable { commitDigitBuffer() }
@@ -814,14 +817,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openTvDrawer() {
-        if (allChannels.isEmpty()) return
-        isTvDrawerOpen = true
-        drawerLongPressConsumed = false
-        clockHandler.removeCallbacks(overlayHideRunnable)
-        hidePlayerOverlays()
-        tvChannelDrawer.visibility = View.VISIBLE
-        rebuildDrawerBouquets(allChannels.getOrNull(currentIndex))
+       if (allChannels.isEmpty()) return
+       isTvDrawerOpen = true
+       drawerLongPressConsumed = false
+       drawerOpenedAtMs = SystemClock.elapsedRealtime()
+       clockHandler.removeCallbacks(overlayHideRunnable)
+       hidePlayerOverlays()
+       tvChannelDrawer.visibility = View.VISIBLE
+       rebuildDrawerBouquets(allChannels.getOrNull(currentIndex))
     }
+ 
 
     private fun rebuildDrawerBouquets(preferredChannel: TvChannel? = null) {
         drawerBouquets = listOf("Все каналы") + categories
@@ -1924,130 +1929,139 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (isFullscreenPlayer) {
-            if (event.action == KeyEvent.ACTION_UP) {
-                if (isTvDrawerOpen) {
-                    when (event.keyCode) {
-                        KeyEvent.KEYCODE_DPAD_CENTER,
-                        KeyEvent.KEYCODE_ENTER,
-                        KeyEvent.KEYCODE_NUMPAD_ENTER -> {
-                            if (drawerLongPressConsumed) {
-                                drawerLongPressConsumed = false
-                                return true
-                            }
-                            if (drawerChannels.isEmpty()) return true
-                            val targetPos = drawerSelectedIndex.mod(drawerChannels.size)
-                            val channel = drawerChannels.getOrNull(targetPos) ?: return true
-                            val realIdx = allChannels.indexOf(channel).takeIf { it >= 0 } ?: return true
-                            val isSameChannel = realIdx == currentIndex
-                            closeTvDrawer()
-                            if (!isSameChannel) {
-                                playChannel(realIdx, 0)
-                            }
-                            return true
-                        }
-                    }
-                }
-                return when (event.keyCode) {
+    if (isFullscreenPlayer) {
+        if (event.action == KeyEvent.ACTION_UP) {
+            if (isTvDrawerOpen) {
+                when (event.keyCode) {
                     KeyEvent.KEYCODE_DPAD_CENTER,
                     KeyEvent.KEYCODE_ENTER,
-                    KeyEvent.KEYCODE_NUMPAD_ENTER,
-                    KeyEvent.KEYCODE_DPAD_UP,
-                    KeyEvent.KEYCODE_DPAD_DOWN,
-                    KeyEvent.KEYCODE_DPAD_LEFT,
-                    KeyEvent.KEYCODE_DPAD_RIGHT,
-                    KeyEvent.KEYCODE_CHANNEL_UP,
-                    KeyEvent.KEYCODE_CHANNEL_DOWN,
-                    KeyEvent.KEYCODE_LAST_CHANNEL -> true
-                    in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> true
-                    else -> super.dispatchKeyEvent(event)
+                    KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                        if (skipDrawerActionUpOnce) {
+                            skipDrawerActionUpOnce = false
+                            return true
+                        }
+                        if (drawerLongPressConsumed) {
+                            drawerLongPressConsumed = false
+                            return true
+                        }
+                        if (SystemClock.elapsedRealtime() - drawerOpenedAtMs < 220L) {
+                            return true
+                        }
+                        if (drawerChannels.isEmpty()) return true
+                        val targetPos = drawerSelectedIndex.mod(drawerChannels.size)
+                        val channel = drawerChannels.getOrNull(targetPos) ?: return true
+                        val realIdx = allChannels.indexOf(channel).takeIf { it >= 0 } ?: return true
+                        val isSameChannel = realIdx == currentIndex
+                        closeTvDrawer()
+                        if (!isSameChannel) {
+                            playChannel(realIdx, 0)
+                        }
+                        return true
+                    }
                 }
             }
-
-            if (event.action == KeyEvent.ACTION_DOWN) {
-                if (isTvDrawerOpen) {
-                    return when (event.keyCode) {
-                        KeyEvent.KEYCODE_BACK -> {
-                            closeTvDrawer()
-                            true
-                        }
-                        KeyEvent.KEYCODE_DPAD_LEFT -> {
-                            switchDrawerBouquet(-1)
-                            true
-                        }
-                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                            switchDrawerBouquet(1)
-                            true
-                        }
-                        KeyEvent.KEYCODE_DPAD_UP -> {
-                            moveTvDrawerSelection(-1)
-                            true
-                        }
-                        KeyEvent.KEYCODE_DPAD_DOWN -> {
-                            moveTvDrawerSelection(1)
-                            true
-                        }
-                        KeyEvent.KEYCODE_DPAD_CENTER,
-                        KeyEvent.KEYCODE_ENTER,
-                        KeyEvent.KEYCODE_NUMPAD_ENTER -> {
-                            if (drawerChannels.isEmpty()) return true
-                            val targetPos = drawerSelectedIndex.mod(drawerChannels.size)
-                            val channel = drawerChannels.getOrNull(targetPos) ?: return true
-                            val now = SystemClock.elapsedRealtime()
-                            val isLong = event.isLongPress ||
-                                (event.repeatCount > 0 && now - lastLongPressHandledAt > 450L)
-                            if (isLong) {
-                                drawerLongPressConsumed = true
-                                lastLongPressHandledAt = now
-                                showChannelFunctionsDialog(channel)
-                            }
-                            true
-                        }
-                        else -> super.dispatchKeyEvent(event)
-                    }
-                }
-
-                return when {
-                    event.keyCode in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> {
-                        appendDigitKey(event.keyCode - KeyEvent.KEYCODE_0)
-                        true
-                    }
-                    event.keyCode == KeyEvent.KEYCODE_LAST_CHANNEL -> {
-                        recallPreviousChannel()
-                        true
-                    }
-                    event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
-                        event.keyCode == KeyEvent.KEYCODE_ENTER ||
-                        event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER -> {
-                        openTvDrawer()
-                        true
-                    }
-                    event.keyCode == KeyEvent.KEYCODE_CHANNEL_UP ||
-                        event.keyCode == KeyEvent.KEYCODE_DPAD_UP -> {
-                        switchChannel(1)
-                        true
-                    }
-                    event.keyCode == KeyEvent.KEYCODE_CHANNEL_DOWN ||
-                        event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN -> {
-                        switchChannel(-1)
-                        true
-                    }
-                    event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT ||
-                        event.keyCode == KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                        seekBySeconds(-10)
-                        true
-                    }
-                    event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT ||
-                        event.keyCode == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-                        seekBySeconds(10)
-                        true
-                    }
-                    else -> super.dispatchKeyEvent(event)
-                }
+            return when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_CENTER,
+                KeyEvent.KEYCODE_ENTER,
+                KeyEvent.KEYCODE_NUMPAD_ENTER,
+                KeyEvent.KEYCODE_DPAD_UP,
+                KeyEvent.KEYCODE_DPAD_DOWN,
+                KeyEvent.KEYCODE_DPAD_LEFT,
+                KeyEvent.KEYCODE_DPAD_RIGHT,
+                KeyEvent.KEYCODE_CHANNEL_UP,
+                KeyEvent.KEYCODE_CHANNEL_DOWN,
+                KeyEvent.KEYCODE_LAST_CHANNEL -> true
+                in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> true
+                else -> super.dispatchKeyEvent(event)
             }
         }
-        return super.dispatchKeyEvent(event)
+
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            if (isTvDrawerOpen) {
+                return when (event.keyCode) {
+                    KeyEvent.KEYCODE_BACK -> {
+                        closeTvDrawer()
+                        true
+                    }
+                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                        switchDrawerBouquet(-1)
+                        true
+                    }
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        switchDrawerBouquet(1)
+                        true
+                    }
+                    KeyEvent.KEYCODE_DPAD_UP -> {
+                        moveTvDrawerSelection(-1)
+                        true
+                    }
+                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        moveTvDrawerSelection(1)
+                        true
+                    }
+                    KeyEvent.KEYCODE_DPAD_CENTER,
+                    KeyEvent.KEYCODE_ENTER,
+                    KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                        if (drawerChannels.isEmpty()) return true
+                        val targetPos = drawerSelectedIndex.mod(drawerChannels.size)
+                        val channel = drawerChannels.getOrNull(targetPos) ?: return true
+                        val now = SystemClock.elapsedRealtime()
+                        val isLong = event.isLongPress ||
+                            (event.repeatCount > 0 && now - lastLongPressHandledAt > 450L)
+                        if (isLong) {
+                            drawerLongPressConsumed = true
+                            lastLongPressHandledAt = now
+                            showChannelFunctionsDialog(channel)
+                        }
+                        true
+                    }
+                    else -> super.dispatchKeyEvent(event)
+                }
+            }
+
+            return when {
+                event.keyCode in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> {
+                    appendDigitKey(event.keyCode - KeyEvent.KEYCODE_0)
+                    true
+                }
+                event.keyCode == KeyEvent.KEYCODE_LAST_CHANNEL -> {
+                    recallPreviousChannel()
+                    true
+                }
+                event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
+                    event.keyCode == KeyEvent.KEYCODE_ENTER ||
+                    event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                    skipDrawerActionUpOnce = true
+                    openTvDrawer()
+                    true
+                }
+                event.keyCode == KeyEvent.KEYCODE_CHANNEL_UP ||
+                    event.keyCode == KeyEvent.KEYCODE_DPAD_UP -> {
+                    switchChannel(1)
+                    true
+                }
+                event.keyCode == KeyEvent.KEYCODE_CHANNEL_DOWN ||
+                    event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN -> {
+                    switchChannel(-1)
+                    true
+                }
+                event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT ||
+                    event.keyCode == KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                    seekBySeconds(-10)
+                    true
+                }
+                event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT ||
+                    event.keyCode == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                    seekBySeconds(10)
+                    true
+                }
+                else -> super.dispatchKeyEvent(event)
+            }
+        }
     }
+    return super.dispatchKeyEvent(event)
+}
+
 
     override fun onDestroy() {
         recordingManager.stopRecording()
