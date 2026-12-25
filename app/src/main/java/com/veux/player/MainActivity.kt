@@ -1,8 +1,12 @@
 package com.veux.player
 
+import android.Manifest
 import android.app.ActivityManager
 import android.app.AlertDialog
 import android.app.DownloadManager
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.PictureInPictureParams
 import android.content.BroadcastReceiver
 import android.content.Context
@@ -38,6 +42,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.appcompat.widget.SwitchCompat
+import androidx.core.app.NotificationCompat
 import androidx.core.content.FileProvider
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -151,6 +156,8 @@ class MainActivity : AppCompatActivity() {
     private var drawerOpenedAtMs = 0L
     private var skipDrawerActionUpOnce = false
 
+    private val epgReminderChannelId = "veux_epg_reminders"
+    private var reminderNotificationSeq = 1000
 
     private val digitBuffer = StringBuilder()
     private val digitCommitRunnable = Runnable { commitDigitBuffer() }
@@ -234,6 +241,9 @@ class MainActivity : AppCompatActivity() {
         repository = TvRepository(cacheDir)
         recordingManager = RecordingManager(this)
 
+        createReminderNotificationChannel()
+        requestNotificationPermissionIfNeeded()
+
         val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         isLowRamMode = am.isLowRamDevice
 
@@ -297,6 +307,60 @@ class MainActivity : AppCompatActivity() {
         if (storage.isAutoUpdateEnabled()) {
             checkForUpdates(showNoUpdateDialog = false)
         }
+    }
+
+    private fun createReminderNotificationChannel() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+            val channel = NotificationChannel(
+                epgReminderChannelId,
+                "Напоминания EPG",
+                NotificationManager.IMPORTANCE_HIGH
+            ).apply {
+                description = "Уведомления о начале телепередач"
+            }
+            manager.createNotificationChannel(channel)
+        }
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2001)
+            }
+        }
+    }
+
+    private fun showSystemReminderNotification(program: EpgProgram) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+                PackageManager.PERMISSION_GRANTED
+            if (!granted) return
+        }
+
+        val openIntent = Intent(this, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
+        }
+        val pendingIntent = PendingIntent.getActivity(
+            this,
+            (program.channelId + program.startMillis).hashCode(),
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notification = NotificationCompat.Builder(this, epgReminderChannelId)
+            .setSmallIcon(android.R.drawable.ic_popup_reminder)
+            .setContentTitle("Начинается эфир")
+            .setContentText(program.title)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+        manager.notify(reminderNotificationSeq++, notification)
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -473,6 +537,7 @@ class MainActivity : AppCompatActivity() {
 
         drawerAdapter = ChannelAdapter(
             onClick = { index, _ ->
+                if (SystemClock.elapsedRealtime() - drawerOpenedAtMs < 250L) return@ChannelAdapter
                 val channel = drawerChannels.getOrNull(index) ?: return@ChannelAdapter
                 val realIdx = allChannels.indexOf(channel).takeIf { it >= 0 } ?: return@ChannelAdapter
                 val isSameChannel = realIdx == currentIndex
@@ -719,7 +784,8 @@ class MainActivity : AppCompatActivity() {
 
         val allowedKeys = allChannels
             .flatMap { listOfNotNull(it.tvgId, it.tvgName, it.name) }
-            .map { it.lowercase(Locale.US) }
+            .map { normalizeChannelKey(it) }
+            .filter { it.isNotEmpty() }
             .toSet()
 
         lifecycleScope.launch {
@@ -786,6 +852,7 @@ class MainActivity : AppCompatActivity() {
         isFullscreenPlayer = true
         isTvDrawerOpen = false
         drawerLongPressConsumed = false
+        skipDrawerActionUpOnce = false
         tvChannelDrawer.visibility = View.GONE
         catalogContainer.visibility = View.GONE
         playerContainer.visibility = View.VISIBLE
@@ -801,6 +868,7 @@ class MainActivity : AppCompatActivity() {
         isFullscreenPlayer = false
         isTvDrawerOpen = false
         drawerLongPressConsumed = false
+        skipDrawerActionUpOnce = false
         tvChannelDrawer.visibility = View.GONE
         tvChannelNumberBadge?.visibility = View.GONE
         clockHandler.removeCallbacks(overlayHideRunnable)
@@ -817,16 +885,15 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openTvDrawer() {
-       if (allChannels.isEmpty()) return
-       isTvDrawerOpen = true
-       drawerLongPressConsumed = false
-       drawerOpenedAtMs = SystemClock.elapsedRealtime()
-       clockHandler.removeCallbacks(overlayHideRunnable)
-       hidePlayerOverlays()
-       tvChannelDrawer.visibility = View.VISIBLE
-       rebuildDrawerBouquets(allChannels.getOrNull(currentIndex))
+        if (allChannels.isEmpty()) return
+        isTvDrawerOpen = true
+        drawerLongPressConsumed = false
+        drawerOpenedAtMs = SystemClock.elapsedRealtime()
+        clockHandler.removeCallbacks(overlayHideRunnable)
+        hidePlayerOverlays()
+        tvChannelDrawer.visibility = View.VISIBLE
+        rebuildDrawerBouquets(allChannels.getOrNull(currentIndex))
     }
- 
 
     private fun rebuildDrawerBouquets(preferredChannel: TvChannel? = null) {
         drawerBouquets = listOf("Все каналы") + categories
@@ -905,6 +972,7 @@ class MainActivity : AppCompatActivity() {
     private fun closeTvDrawer() {
         isTvDrawerOpen = false
         drawerLongPressConsumed = false
+        skipDrawerActionUpOnce = false
         tvChannelDrawer.visibility = View.GONE
         showPlayerOverlays(zapOnly = false)
     }
@@ -1201,12 +1269,15 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun normalizeChannelKey(value: String?): String =
+        value.orEmpty().trim().lowercase(Locale.US)
+
     private fun getCurrentProgram(ch: TvChannel): EpgProgram? =
         getCurrentAndNextProgram(ch).first
 
     private fun getCurrentAndNextProgram(ch: TvChannel): Pair<EpgProgram?, EpgProgram?> {
         val now = System.currentTimeMillis()
-        val keys = listOfNotNull(ch.tvgId, ch.tvgName, ch.name).map { it.lowercase(Locale.US) }
+        val keys = listOfNotNull(ch.tvgId, ch.tvgName, ch.name).map { normalizeChannelKey(it) }
         for (k in keys) {
             val list = epgMap[k].orEmpty()
             if (list.isEmpty()) continue
@@ -1264,7 +1335,7 @@ class MainActivity : AppCompatActivity() {
         val startBound = calStart.timeInMillis
         val endBound = now + days.toLong() * 24 * 60 * 60 * 1000L
 
-        val keys = listOfNotNull(ch.tvgId, ch.tvgName, ch.name).map { it.lowercase(Locale.US) }
+        val keys = listOfNotNull(ch.tvgId, ch.tvgName, ch.name).map { normalizeChannelKey(it) }
         for (k in keys) {
             val list = epgMap[k]
             if (!list.isNullOrEmpty()) {
@@ -1483,10 +1554,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun findChannelIndexByReminder(program: EpgProgram): Int {
-        val target = program.channelId.lowercase(Locale.US)
+        val target = normalizeChannelKey(program.channelId)
+        if (target.isEmpty()) return -1
         return allChannels.indexOfFirst { ch ->
             listOfNotNull(ch.tvgId, ch.tvgName, ch.name)
-                .any { it.lowercase(Locale.US) == target }
+                .any { normalizeChannelKey(it) == target }
         }
     }
 
@@ -1500,6 +1572,7 @@ class MainActivity : AppCompatActivity() {
 
         notifiedReminderKeys.add("${due.channelId}_${due.startMillis}")
         pendingReminderProgram = due
+        showSystemReminderNotification(due)
 
         if (isFullscreenPlayer) {
             tvReminderText?.text = "Скоро эфир: ${due.title}"
@@ -1929,139 +2002,138 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-    if (isFullscreenPlayer) {
-        if (event.action == KeyEvent.ACTION_UP) {
-            if (isTvDrawerOpen) {
-                when (event.keyCode) {
-                    KeyEvent.KEYCODE_DPAD_CENTER,
-                    KeyEvent.KEYCODE_ENTER,
-                    KeyEvent.KEYCODE_NUMPAD_ENTER -> {
-                        if (skipDrawerActionUpOnce) {
-                            skipDrawerActionUpOnce = false
+        if (isFullscreenPlayer) {
+            if (event.action == KeyEvent.ACTION_UP) {
+                if (isTvDrawerOpen) {
+                    when (event.keyCode) {
+                        KeyEvent.KEYCODE_DPAD_CENTER,
+                        KeyEvent.KEYCODE_ENTER,
+                        KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                            if (skipDrawerActionUpOnce) {
+                                skipDrawerActionUpOnce = false
+                                return true
+                            }
+                            if (drawerLongPressConsumed) {
+                                drawerLongPressConsumed = false
+                                return true
+                            }
+                            if (SystemClock.elapsedRealtime() - drawerOpenedAtMs < 220L) {
+                                return true
+                            }
+                            if (drawerChannels.isEmpty()) return true
+                            val targetPos = drawerSelectedIndex.mod(drawerChannels.size)
+                            val channel = drawerChannels.getOrNull(targetPos) ?: return true
+                            val realIdx = allChannels.indexOf(channel).takeIf { it >= 0 } ?: return true
+                            val isSameChannel = realIdx == currentIndex
+                            closeTvDrawer()
+                            if (!isSameChannel) {
+                                playChannel(realIdx, 0)
+                            }
                             return true
                         }
-                        if (drawerLongPressConsumed) {
-                            drawerLongPressConsumed = false
-                            return true
-                        }
-                        if (SystemClock.elapsedRealtime() - drawerOpenedAtMs < 220L) {
-                            return true
-                        }
-                        if (drawerChannels.isEmpty()) return true
-                        val targetPos = drawerSelectedIndex.mod(drawerChannels.size)
-                        val channel = drawerChannels.getOrNull(targetPos) ?: return true
-                        val realIdx = allChannels.indexOf(channel).takeIf { it >= 0 } ?: return true
-                        val isSameChannel = realIdx == currentIndex
-                        closeTvDrawer()
-                        if (!isSameChannel) {
-                            playChannel(realIdx, 0)
-                        }
-                        return true
                     }
                 }
-            }
-            return when (event.keyCode) {
-                KeyEvent.KEYCODE_DPAD_CENTER,
-                KeyEvent.KEYCODE_ENTER,
-                KeyEvent.KEYCODE_NUMPAD_ENTER,
-                KeyEvent.KEYCODE_DPAD_UP,
-                KeyEvent.KEYCODE_DPAD_DOWN,
-                KeyEvent.KEYCODE_DPAD_LEFT,
-                KeyEvent.KEYCODE_DPAD_RIGHT,
-                KeyEvent.KEYCODE_CHANNEL_UP,
-                KeyEvent.KEYCODE_CHANNEL_DOWN,
-                KeyEvent.KEYCODE_LAST_CHANNEL -> true
-                in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> true
-                else -> super.dispatchKeyEvent(event)
-            }
-        }
-
-        if (event.action == KeyEvent.ACTION_DOWN) {
-            if (isTvDrawerOpen) {
                 return when (event.keyCode) {
-                    KeyEvent.KEYCODE_BACK -> {
-                        closeTvDrawer()
-                        true
-                    }
-                    KeyEvent.KEYCODE_DPAD_LEFT -> {
-                        switchDrawerBouquet(-1)
-                        true
-                    }
-                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                        switchDrawerBouquet(1)
-                        true
-                    }
-                    KeyEvent.KEYCODE_DPAD_UP -> {
-                        moveTvDrawerSelection(-1)
-                        true
-                    }
-                    KeyEvent.KEYCODE_DPAD_DOWN -> {
-                        moveTvDrawerSelection(1)
-                        true
-                    }
                     KeyEvent.KEYCODE_DPAD_CENTER,
                     KeyEvent.KEYCODE_ENTER,
-                    KeyEvent.KEYCODE_NUMPAD_ENTER -> {
-                        if (drawerChannels.isEmpty()) return true
-                        val targetPos = drawerSelectedIndex.mod(drawerChannels.size)
-                        val channel = drawerChannels.getOrNull(targetPos) ?: return true
-                        val now = SystemClock.elapsedRealtime()
-                        val isLong = event.isLongPress ||
-                            (event.repeatCount > 0 && now - lastLongPressHandledAt > 450L)
-                        if (isLong) {
-                            drawerLongPressConsumed = true
-                            lastLongPressHandledAt = now
-                            showChannelFunctionsDialog(channel)
+                    KeyEvent.KEYCODE_NUMPAD_ENTER,
+                    KeyEvent.KEYCODE_DPAD_UP,
+                    KeyEvent.KEYCODE_DPAD_DOWN,
+                    KeyEvent.KEYCODE_DPAD_LEFT,
+                    KeyEvent.KEYCODE_DPAD_RIGHT,
+                    KeyEvent.KEYCODE_CHANNEL_UP,
+                    KeyEvent.KEYCODE_CHANNEL_DOWN,
+                    KeyEvent.KEYCODE_LAST_CHANNEL -> true
+                    in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> true
+                    else -> super.dispatchKeyEvent(event)
+                }
+            }
+
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                if (isTvDrawerOpen) {
+                    return when (event.keyCode) {
+                        KeyEvent.KEYCODE_BACK -> {
+                            closeTvDrawer()
+                            true
                         }
+                        KeyEvent.KEYCODE_DPAD_LEFT -> {
+                            switchDrawerBouquet(-1)
+                            true
+                        }
+                        KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                            switchDrawerBouquet(1)
+                            true
+                        }
+                        KeyEvent.KEYCODE_DPAD_UP -> {
+                            moveTvDrawerSelection(-1)
+                            true
+                        }
+                        KeyEvent.KEYCODE_DPAD_DOWN -> {
+                            moveTvDrawerSelection(1)
+                            true
+                        }
+                        KeyEvent.KEYCODE_DPAD_CENTER,
+                        KeyEvent.KEYCODE_ENTER,
+                        KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                            if (drawerChannels.isEmpty()) return true
+                            val targetPos = drawerSelectedIndex.mod(drawerChannels.size)
+                            val channel = drawerChannels.getOrNull(targetPos) ?: return true
+                            val now = SystemClock.elapsedRealtime()
+                            val isLong = event.isLongPress ||
+                                (event.repeatCount > 0 && now - lastLongPressHandledAt > 450L)
+                            if (isLong) {
+                                drawerLongPressConsumed = true
+                                lastLongPressHandledAt = now
+                                showChannelFunctionsDialog(channel)
+                            }
+                            true
+                        }
+                        else -> super.dispatchKeyEvent(event)
+                    }
+                }
+
+                return when {
+                    event.keyCode in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> {
+                        appendDigitKey(event.keyCode - KeyEvent.KEYCODE_0)
+                        true
+                    }
+                    event.keyCode == KeyEvent.KEYCODE_LAST_CHANNEL -> {
+                        recallPreviousChannel()
+                        true
+                    }
+                    event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
+                        event.keyCode == KeyEvent.KEYCODE_ENTER ||
+                        event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                        skipDrawerActionUpOnce = true
+                        openTvDrawer()
+                        true
+                    }
+                    event.keyCode == KeyEvent.KEYCODE_CHANNEL_UP ||
+                        event.keyCode == KeyEvent.KEYCODE_DPAD_UP -> {
+                        switchChannel(1)
+                        true
+                    }
+                    event.keyCode == KeyEvent.KEYCODE_CHANNEL_DOWN ||
+                        event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        switchChannel(-1)
+                        true
+                    }
+                    event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT ||
+                        event.keyCode == KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                        seekBySeconds(-10)
+                        true
+                    }
+                    event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT ||
+                        event.keyCode == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                        seekBySeconds(10)
                         true
                     }
                     else -> super.dispatchKeyEvent(event)
                 }
             }
-
-            return when {
-                event.keyCode in KeyEvent.KEYCODE_0..KeyEvent.KEYCODE_9 -> {
-                    appendDigitKey(event.keyCode - KeyEvent.KEYCODE_0)
-                    true
-                }
-                event.keyCode == KeyEvent.KEYCODE_LAST_CHANNEL -> {
-                    recallPreviousChannel()
-                    true
-                }
-                event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER ||
-                    event.keyCode == KeyEvent.KEYCODE_ENTER ||
-                    event.keyCode == KeyEvent.KEYCODE_NUMPAD_ENTER -> {
-                    skipDrawerActionUpOnce = true
-                    openTvDrawer()
-                    true
-                }
-                event.keyCode == KeyEvent.KEYCODE_CHANNEL_UP ||
-                    event.keyCode == KeyEvent.KEYCODE_DPAD_UP -> {
-                    switchChannel(1)
-                    true
-                }
-                event.keyCode == KeyEvent.KEYCODE_CHANNEL_DOWN ||
-                    event.keyCode == KeyEvent.KEYCODE_DPAD_DOWN -> {
-                    switchChannel(-1)
-                    true
-                }
-                event.keyCode == KeyEvent.KEYCODE_DPAD_LEFT ||
-                    event.keyCode == KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                    seekBySeconds(-10)
-                    true
-                }
-                event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT ||
-                    event.keyCode == KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-                    seekBySeconds(10)
-                    true
-                }
-                else -> super.dispatchKeyEvent(event)
-            }
         }
+        return super.dispatchKeyEvent(event)
     }
-    return super.dispatchKeyEvent(event)
-}
-
 
     override fun onDestroy() {
         recordingManager.stopRecording()
