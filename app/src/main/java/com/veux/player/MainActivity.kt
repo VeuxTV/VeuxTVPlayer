@@ -50,6 +50,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.lifecycle.lifecycleScope
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -155,6 +156,7 @@ class MainActivity : AppCompatActivity() {
     private var drawerLongPressConsumed = false
     private var drawerOpenedAtMs = 0L
     private var skipDrawerActionUpOnce = false
+    private var containerFallbackStageForUrl: Pair<String, Int>? = null
 
     private val epgReminderChannelId = "veux_epg_reminders"
     private var reminderNotificationSeq = 1000
@@ -279,9 +281,31 @@ class MainActivity : AppCompatActivity() {
                 playWhenReady = true
                 addListener(object : Player.Listener {
                     override fun onPlayerError(error: PlaybackException) {
+                        val ch = allChannels.getOrNull(currentIndex)
+                        if (error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED && ch != null) {
+                            val prevStage = containerFallbackStageForUrl
+                                ?.takeIf { it.first == ch.url }
+                                ?.second ?: 0
+                            val nextStage = prevStage + 1
+                            if (nextStage <= 2) {
+                                containerFallbackStageForUrl = ch.url to nextStage
+                                val retrySource = buildMediaSourceFactory(ch)
+                                    .createMediaSource(buildMediaItem(ch, stage = nextStage))
+                                player.stop()
+                                player.setMediaSource(retrySource)
+                                player.prepare()
+                                player.play()
+                                return
+                            }
+                        }
                         if (::tvPlayerError.isInitialized) {
+                            val causeName = error.cause?.javaClass?.simpleName
                             tvPlayerError.visibility = View.VISIBLE
-                            tvPlayerError.text = "Ошибка запуска канала: ${error.errorCodeName}"
+                            tvPlayerError.text = if (causeName != null) {
+                                "Ошибка запуска канала: ${error.errorCodeName} ($causeName)"
+                            } else {
+                                "Ошибка запуска канала: ${error.errorCodeName}"
+                            }
                         }
                     }
 
@@ -307,6 +331,25 @@ class MainActivity : AppCompatActivity() {
         if (storage.isAutoUpdateEnabled()) {
             checkForUpdates(showNoUpdateDialog = false)
         }
+    }
+
+    private fun buildMediaItem(channel: TvChannel, stage: Int = 0): MediaItem {
+        val uri = channel.url
+        val lower = uri.lowercase(Locale.US)
+        val builder = MediaItem.Builder().setUri(uri)
+
+        when (stage) {
+            0 -> {
+                if (lower.contains(".m3u8") || lower.contains("m3u8")) {
+                    builder.setMimeType(MimeTypes.APPLICATION_M3U8)
+                } else if (lower.contains(".mpd")) {
+                    builder.setMimeType(MimeTypes.APPLICATION_MPD)
+                }
+            }
+            1 -> builder.setMimeType(MimeTypes.APPLICATION_M3U8)
+            // stage >= 2: без MIME-подсказки, пусть Media3 сам решит по ответу
+        }
+        return builder.build()
     }
 
     private fun createReminderNotificationChannel() {
@@ -1028,7 +1071,10 @@ class MainActivity : AppCompatActivity() {
             ivOverlayLogo.visibility = View.GONE
         }
 
-        val mediaSource = buildMediaSourceFactory(ch).createMediaSource(MediaItem.fromUri(ch.url))
+        if (containerFallbackStageForUrl?.first != ch.url) {
+            containerFallbackStageForUrl = null
+        }
+        val mediaSource = buildMediaSourceFactory(ch).createMediaSource(buildMediaItem(ch, stage = 0))
         player.stop()
         player.setMediaSource(mediaSource)
         player.prepare()
