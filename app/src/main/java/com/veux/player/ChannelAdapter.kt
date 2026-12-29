@@ -38,7 +38,7 @@ class ChannelAdapter(
         val context = parent.context
         val density = context.resources.displayMetrics.density
         val padH = (12 * density).toInt()
-        val padV = (10 * density).toInt()
+        val padV = (11 * density).toInt()
 
         val row = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -55,7 +55,7 @@ class ChannelAdapter(
 
         val logo = ImageView(context).apply {
             id = View.generateViewId()
-            val size = (40 * density).toInt()
+            val size = (44 * density).toInt()
             layoutParams = LinearLayout.LayoutParams(size, size).apply {
                 marginEnd = (10 * density).toInt()
             }
@@ -70,14 +70,14 @@ class ChannelAdapter(
         val title = TextView(context).apply {
             id = View.generateViewId()
             setTextColor(Color.WHITE)
-            textSize = 15f
+            textSize = 16.5f
             maxLines = 1
         }
 
         val epg = TextView(context).apply {
             id = View.generateViewId()
             setTextColor(Color.parseColor("#9CA3AF"))
-            textSize = 12f
+            textSize = 13.2f
             maxLines = 1
         }
 
@@ -96,8 +96,7 @@ class ChannelAdapter(
 
     override fun onViewRecycled(holder: ChannelViewHolder) {
         super.onViewRecycled(holder)
-        holder.itemView.animate().cancel()
-        holder.itemView.setOnFocusChangeListener(null)
+        holder.clear()
     }
 
     override fun getItemCount(): Int = items.size
@@ -117,6 +116,7 @@ class ChannelAdapter(
                 ivLogo.visibility = View.VISIBLE
                 ivLogo.load(item.logo) { crossfade(false) }
             } else {
+                ivLogo.setImageDrawable(null)
                 ivLogo.visibility = View.GONE
             }
 
@@ -147,6 +147,14 @@ class ChannelAdapter(
                 handler(idx, current)
                 true
             }
+        }
+
+        fun clear() {
+            itemView.animate().cancel()
+            itemView.setOnFocusChangeListener(null)
+            itemView.setOnClickListener(null)
+            itemView.setOnLongClickListener(null)
+            ivLogo.setImageDrawable(null)
         }
     }
 }
