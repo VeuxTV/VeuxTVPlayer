@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
-    android:layout_width="148dp"
+    android:layout_width="156dp"
     android:layout_height="wrap_content"
     android:layout_marginEnd="8dp"
     android:background="#1F242D"
@@ -10,7 +10,7 @@
 
     <FrameLayout
         android:layout_width="match_parent"
-        android:layout_height="92dp"
+        android:layout_height="88dp"
         android:background="#2B313C">
 
         <ImageView
@@ -18,7 +18,7 @@
             android:layout_width="match_parent"
             android:layout_height="match_parent"
             android:contentDescription="@string/app_name"
-            android:padding="10dp"
+            android:padding="6dp"
             android:scaleType="fitCenter" />
 
         <ProgressBar
@@ -41,7 +41,7 @@
         android:paddingHorizontal="8dp"
         android:paddingTop="6dp"
         android:textColor="#FFFFFF"
-        android:textSize="13sp"
+        android:textSize="14.3sp"
         android:textStyle="bold" />
 
     <TextView
@@ -52,7 +52,7 @@
         android:maxLines="2"
         android:paddingHorizontal="8dp"
         android:paddingTop="2dp"
-        android:paddingBottom="8dp"
+        android:paddingBottom="10dp"
         android:textColor="#9CA3AF"
-        android:textSize="11sp" />
+        android:textSize="12.1sp" />
 </LinearLayout>
