@@ -1,6 +1,8 @@
 package com.veux.player
 
 import android.content.Context
+import android.os.Handler
+import android.os.Looper
 import android.util.Xml
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -72,6 +74,16 @@ object EpgParser {
     private const val FUTURE_WINDOW_MS = 36L * 60 * 60 * 1000L
     private const val LOW_RAM_FUTURE_WINDOW_MS = 12L * 60 * 60 * 1000L
 
+    private val mainHandler = Handler(Looper.getMainLooper())
+
+    private fun emitProgress(onProgress: (EpgProgress) -> Unit, progress: EpgProgress) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            onProgress(progress)
+        } else {
+            mainHandler.post { onProgress(progress) }
+        }
+    }
+
     private fun newDateFormat(pattern: String): SimpleDateFormat =
         SimpleDateFormat(pattern, Locale.US).apply {
             isLenient = false
@@ -91,7 +103,7 @@ object EpgParser {
 
         try {
             downloadWithRetry(epgUrl, tempDownload, onProgress)
-            withContext(Dispatchers.Main) { onProgress(EpgProgress.Preparing) }
+            emitProgress(onProgress, EpgProgress.Preparing)
             unpackSmart(tempDownload, xmlFile, epgUrl)
             if (!xmlFile.exists() || xmlFile.length() == 0L) {
                 throw IOException("Не удалось подготовить файл EPG")
@@ -104,9 +116,7 @@ object EpgParser {
                 onProgress = onProgress
             )
             val totalPrograms = parsed.values.sumOf { it.size }
-            withContext(Dispatchers.Main) {
-                onProgress(EpgProgress.Done(channels = parsed.size, programs = totalPrograms))
-            }
+            emitProgress(onProgress, EpgProgress.Done(channels = parsed.size, programs = totalPrograms))
             parsed
         } finally {
             if (tempDownload.exists()) tempDownload.delete()
@@ -173,7 +183,7 @@ object EpgParser {
                         }
                         if (pct == null || pct != lastPercent) {
                             lastPercent = pct ?: -1
-                            onProgress(EpgProgress.Downloading(pct, downloaded))
+                            emitProgress(onProgress, EpgProgress.Downloading(pct, downloaded))
                         }
                     }
                     dst.flush()
@@ -199,7 +209,7 @@ object EpgParser {
                 )
                 return
             } catch (_: ZipException) {
-                if (isGzipMagic) throw IOException("Повреждённый GZIP архив EPG")
+                throw IOException("Повреждённый GZIP архив EPG")
             } catch (_: IOException) {
                 if (isGzipMagic) throw IOException("Ошибка распаковки GZIP EPG")
             }
@@ -257,7 +267,7 @@ object EpgParser {
             val pct = ((readBytes * 100L) / totalBytes).toInt().coerceIn(0, 100)
             if (pct != lastPct) {
                 lastPct = pct
-                onProgress(EpgProgress.Parsing(pct, parsedCount))
+                emitProgress(onProgress, EpgProgress.Parsing(pct, parsedCount))
             }
         }
 
