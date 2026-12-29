@@ -147,6 +147,7 @@ class MainActivity : AppCompatActivity() {
     private var activePlaylistUserAgent: String? = null
     private var activePlaylistReferer: String? = null
     private var isLowRamMode = false
+    private var pendingBootChannelOpen = false
 
     private var isFullscreenPlayer = false
     private var isTvDrawerOpen = false
@@ -171,6 +172,11 @@ class MainActivity : AppCompatActivity() {
     private var activeDownloadId: Long = -1L
     private var pendingApkFile: File? = null
     private var isDownloadReceiverRegistered = false
+
+    private var cachedZoneId: String? = null
+    private var clockFmt: SimpleDateFormat? = null
+    private var epgShortFmt: SimpleDateFormat? = null
+    private var epgPeriodFmt: SimpleDateFormat? = null
 
     private val createRecordingDocumentLauncher =
         registerForActivityResult(ActivityResultContracts.CreateDocument("video/mp2t")) { uri: Uri? ->
@@ -219,6 +225,10 @@ class MainActivity : AppCompatActivity() {
 
     private val clockHandler = Handler(Looper.getMainLooper())
     private val overlayHideRunnable = Runnable { hidePlayerOverlays() }
+    private val reminderHideRunnable = Runnable {
+        reminderBanner?.visibility = View.GONE
+        pendingReminderProgram = null
+    }
     private val clockRunnable = object : Runnable {
         override fun run() {
             updateClock()
@@ -242,6 +252,9 @@ class MainActivity : AppCompatActivity() {
         storage = AppStorage(this)
         repository = TvRepository(cacheDir)
         recordingManager = RecordingManager(this)
+
+        pendingBootChannelOpen = intent?.getBooleanExtra(BootReceiver.EXTRA_AUTO_OPEN_CHANNEL, false) == true &&
+            storage.isAutoStartChannel()
 
         createReminderNotificationChannel()
         requestNotificationPermissionIfNeeded()
@@ -333,6 +346,26 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        if (intent.getBooleanExtra(BootReceiver.EXTRA_AUTO_OPEN_CHANNEL, false) && storage.isAutoStartChannel()) {
+            pendingBootChannelOpen = true
+            tryOpenBootChannelIfReady()
+        }
+    }
+
+    private fun ensureFormatters() {
+        val zoneId = storage.getTimeZoneId()
+        if (zoneId != cachedZoneId || clockFmt == null || epgShortFmt == null || epgPeriodFmt == null) {
+            val tz = TimeZone.getTimeZone(zoneId)
+            cachedZoneId = zoneId
+            clockFmt = SimpleDateFormat("HH:mm", Locale.getDefault()).apply { timeZone = tz }
+            epgShortFmt = SimpleDateFormat("HH:mm", Locale("ru")).apply { timeZone = tz }
+            epgPeriodFmt = SimpleDateFormat("dd.MM HH:mm", Locale("ru")).apply { timeZone = tz }
+        }
+    }
+
     private fun buildMediaItem(channel: TvChannel, stage: Int = 0): MediaItem {
         val uri = channel.url
         val lower = uri.lowercase(Locale.US)
@@ -347,7 +380,6 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             1 -> builder.setMimeType(MimeTypes.APPLICATION_M3U8)
-            // stage >= 2: без MIME-подсказки, пусть Media3 сам решит по ответу
         }
         return builder.build()
     }
@@ -674,18 +706,12 @@ class MainActivity : AppCompatActivity() {
         findViewById<View>(R.id.btnMenu).setOnClickListener { anchor ->
             val popup = PopupMenu(this, anchor)
             popup.menuInflater.inflate(R.menu.main_menu, popup.menu)
-            popup.menu.findItem(R.id.action_toggle_clock)?.title =
-                if (storage.isShowClock()) "Скрыть время" else "Показывать время"
             popup.setOnMenuItemClickListener { item ->
                 when (item.itemId) {
                     R.id.action_refresh_playlist -> loadPlaylist()
                     R.id.action_playlists -> showPlaylistsDialog()
                     R.id.action_epg -> showEpgDialog()
-                    R.id.action_toggle_clock -> {
-                        storage.setShowClock(!storage.isShowClock())
-                        updateClock()
-                    }
-                    R.id.action_timezone -> showTimezoneDialog()
+                    R.id.action_settings -> showSettingsDialog()
                     R.id.action_about -> showAboutDialog()
                 }
                 true
@@ -700,6 +726,7 @@ class MainActivity : AppCompatActivity() {
 
         btnReminderSwitch?.setOnClickListener {
             val prog = pendingReminderProgram ?: return@setOnClickListener
+            clockHandler.removeCallbacks(reminderHideRunnable)
             reminderBanner?.visibility = View.GONE
             pendingReminderProgram = null
             val idx = findChannelIndexByReminder(prog)
@@ -780,6 +807,14 @@ class MainActivity : AppCompatActivity() {
         applyLayoutManager()
     }
 
+    private fun tryOpenBootChannelIfReady() {
+        if (!pendingBootChannelOpen || allChannels.isEmpty() || isFullscreenPlayer) return
+        pendingBootChannelOpen = false
+        intent?.removeExtra(BootReceiver.EXTRA_AUTO_OPEN_CHANNEL)
+        val idx = storage.getLastChannelIndex().coerceIn(0, allChannels.lastIndex)
+        openChannelFullscreen(idx)
+    }
+
     private fun loadPlaylist() {
         val list = storage.getPlaylists()
         val active = list.firstOrNull { it.id == storage.getActivePlaylistId() } ?: list.firstOrNull()
@@ -803,6 +838,7 @@ class MainActivity : AppCompatActivity() {
                     rebuildCategoryIndex()
                     syncDrawerAdapter()
                     applyChannelFilter()
+                    tryOpenBootChannelIfReady()
                 }
                 .onFailure { e ->
                     if (isFinishing || isDestroyed) return@onFailure
@@ -823,7 +859,7 @@ class MainActivity : AppCompatActivity() {
     private fun refreshEpg(url: String) {
         if (url.isBlank()) return
         storage.setEpgUrl(url)
-        tvStatus.text = "Обновление EPG..."
+        tvStatus.text = "EPG загружается..."
 
         val allowedKeys = allChannels
             .flatMap { listOfNotNull(it.tvgId, it.tvgName, it.name) }
@@ -837,7 +873,27 @@ class MainActivity : AppCompatActivity() {
                     context = applicationContext,
                     epgUrl = url,
                     allowedChannelKeys = allowedKeys,
-                    isLowMemory = isLowRamMode
+                    isLowMemory = isLowRamMode,
+                    onProgress = { progress ->
+                        if (isFinishing || isDestroyed) return@loadEpg
+                        tvStatus.text = when (progress) {
+                            is EpgProgress.Downloading -> {
+                                val pct = progress.percent
+                                if (pct != null) {
+                                    "EPG загружается: скачано $pct%"
+                                } else {
+                                    String.format(
+                                        Locale.getDefault(),
+                                        "EPG загружается: %.1f МБ",
+                                        progress.downloadedBytes / 1_048_576.0
+                                    )
+                                }
+                            }
+                            is EpgProgress.Preparing -> "EPG: подготовка..."
+                            is EpgProgress.Parsing -> "EPG обновляется: ${progress.percent}% обработано"
+                            is EpgProgress.Done -> "EPG обновлён (${progress.programs})"
+                        }
+                    }
                 )
                 if (isFinishing || isDestroyed) return@launch
                 if (loadedMap.isNotEmpty()) {
@@ -849,7 +905,8 @@ class MainActivity : AppCompatActivity() {
                         val ch = allChannels[currentIndex.mod(allChannels.size)]
                         updateOverlayEpg(ch)
                     }
-                    tvStatus.text = "EPG обновлён (${loadedMap.size})"
+                    val totalPrograms = loadedMap.values.sumOf { it.size }
+                    tvStatus.text = "EPG обновлён ($totalPrograms)"
                 } else {
                     tvStatus.text = "EPG пуст, сохранён предыдущий"
                 }
@@ -915,6 +972,9 @@ class MainActivity : AppCompatActivity() {
         tvChannelDrawer.visibility = View.GONE
         tvChannelNumberBadge?.visibility = View.GONE
         clockHandler.removeCallbacks(overlayHideRunnable)
+        clockHandler.removeCallbacks(reminderHideRunnable)
+        reminderBanner?.visibility = View.GONE
+        pendingReminderProgram = null
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (::player.isInitialized) {
             player.stop()
@@ -1039,6 +1099,7 @@ class MainActivity : AppCompatActivity() {
             previousChannelIndex = currentIndex
         }
         currentIndex = targetIndex
+        storage.setLastChannelIndex(currentIndex)
         val ch = allChannels[currentIndex]
         tvPlayerError.visibility = View.GONE
 
@@ -1339,9 +1400,9 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateOverlayEpg(ch: TvChannel) {
+        ensureFormatters()
+        val fmt = epgShortFmt ?: return
         val (current, next) = getCurrentAndNextProgram(ch)
-        val tz = TimeZone.getTimeZone(storage.getTimeZoneId())
-        val fmt = SimpleDateFormat("HH:mm", Locale("ru")).apply { timeZone = tz }
 
         if (current != null && current.endMillis > current.startMillis) {
             val now = System.currentTimeMillis()
@@ -1480,8 +1541,8 @@ class MainActivity : AppCompatActivity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
         }
-        val btnDay = Button(this).apply { text = "На день" }
-        val btnWeek = Button(this).apply { text = "На неделю" }
+        val btnDay = Button(this).apply { text = "На день"; textSize = 14.3f }
+        val btnWeek = Button(this).apply { text = "На неделю"; textSize = 14.3f }
         tabsRow.addView(btnDay, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         tabsRow.addView(btnWeek, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
         root.addView(tabsRow)
@@ -1511,6 +1572,7 @@ class MainActivity : AppCompatActivity() {
             if (programs.isEmpty()) {
                 val emptyTv = TextView(this).apply {
                     text = "Программа не найдена"
+                    textSize = 15.4f
                     setTextColor(Color.LTGRAY)
                     setPadding(8, 16, 8, 16)
                 }
@@ -1532,6 +1594,7 @@ class MainActivity : AppCompatActivity() {
                         }
                         val label = TextView(this).apply {
                             text = dayLineFmt.format(dateObj).replaceFirstChar { it.uppercase() }
+                            textSize = 15.4f
                             setTextColor(Color.parseColor("#60A5FA"))
                             setTypeface(null, Typeface.BOLD)
                             setPadding(0, 0, (8 * density).toInt(), 0)
@@ -1550,6 +1613,7 @@ class MainActivity : AppCompatActivity() {
                     val startStr = timeFmt.format(Date(prog.startMillis))
                     val stopStr = timeFmt.format(Date(prog.endMillis))
                     text = "$startStr–$stopStr  ${prog.title}"
+                    textSize = 15.4f
                     setTextColor(Color.WHITE)
                     setPadding((8 * density).toInt(), (10 * density).toInt(), (8 * density).toInt(), (10 * density).toInt())
                     isFocusable = true
@@ -1573,15 +1637,15 @@ class MainActivity : AppCompatActivity() {
         renderList()
 
         AlertDialog.Builder(this)
-            .setTitle("EPG: ${channel.name}")
+            .setTitle("Программа передач: ${channel.name}")
             .setView(root)
             .setPositiveButton("Закрыть", null)
             .show()
     }
 
     private fun showProgramDescriptionDialog(program: EpgProgram) {
-        val tz = TimeZone.getTimeZone(storage.getTimeZoneId())
-        val fmt = SimpleDateFormat("dd.MM HH:mm", Locale("ru")).apply { timeZone = tz }
+        ensureFormatters()
+        val fmt = epgPeriodFmt ?: return
         val period = "${fmt.format(Date(program.startMillis))} – ${fmt.format(Date(program.endMillis))}"
         val desc = program.description.ifBlank { "Описание отсутствует" }
 
@@ -1623,12 +1687,8 @@ class MainActivity : AppCompatActivity() {
         if (isFullscreenPlayer) {
             tvReminderText?.text = "Скоро эфир: ${due.title}"
             reminderBanner?.visibility = View.VISIBLE
-            clockHandler.postDelayed({
-                if (pendingReminderProgram == due) {
-                    reminderBanner?.visibility = View.GONE
-                    pendingReminderProgram = null
-                }
-            }, 12_000L)
+            clockHandler.removeCallbacks(reminderHideRunnable)
+            clockHandler.postDelayed(reminderHideRunnable, 12_000L)
         } else {
             val idx = findChannelIndexByReminder(due)
             AlertDialog.Builder(this)
@@ -1755,20 +1815,97 @@ class MainActivity : AppCompatActivity() {
     private fun showEpgDialog() {
         val et = EditText(this).apply { setText(storage.getEpgUrl()) }
         AlertDialog.Builder(this)
-            .setTitle("EPG (XMLTV / .xml.gz)")
+            .setTitle("Программа передач (XMLTV / .xml.gz)")
             .setView(et)
             .setPositiveButton("Обновить EPG") { _, _ -> refreshEpg(et.text.toString().trim()) }
             .setNegativeButton("Закрыть", null)
             .show()
     }
 
-    private fun showTimezoneDialog() {
+    private fun showSettingsDialog() {
+        val pad = (18 * resources.displayMetrics.density).toInt()
+        val gap = (12 * resources.displayMetrics.density).toInt()
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(pad, pad, pad, pad)
+        }
+
+        val swClock = SwitchCompat(this).apply {
+            text = "Показывать время"
+            textSize = 15.4f
+            isChecked = storage.isShowClock()
+            setTextColor(Color.WHITE)
+            setOnCheckedChangeListener { _, checked ->
+                storage.setShowClock(checked)
+                updateClock()
+            }
+        }
+
+        val btnTz = Button(this).apply {
+            text = "Часовой пояс: ${storage.getTimeZoneId()}"
+            textSize = 14.3f
+            setOnClickListener {
+                showTimezoneDialog { selectedZone ->
+                    text = "Часовой пояс: $selectedZone"
+                }
+            }
+        }
+
+        val swAutoChannel = SwitchCompat(this).apply {
+            text = "Автозапуск текущего канала в экран просмотра (ТВ)"
+            textSize = 15.4f
+            isChecked = storage.isAutoStartChannel() && storage.isAutoStartApp()
+            isEnabled = storage.isAutoStartApp()
+            setTextColor(Color.WHITE)
+            setOnCheckedChangeListener { _, checked ->
+                storage.setAutoStartChannel(checked)
+            }
+        }
+
+        val swAutoApp = SwitchCompat(this).apply {
+            text = "Автозапуск приложения (ТВ)"
+            textSize = 15.4f
+            isChecked = storage.isAutoStartApp()
+            setTextColor(Color.WHITE)
+            setOnCheckedChangeListener { _, checked ->
+                storage.setAutoStartApp(checked)
+                swAutoChannel.isEnabled = checked
+                if (!checked) {
+                    swAutoChannel.isChecked = false
+                    storage.setAutoStartChannel(false)
+                }
+            }
+        }
+
+        box.addView(swClock)
+        box.addView(btnTz, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = gap
+            bottomMargin = gap
+        })
+        box.addView(swAutoApp)
+        box.addView(swAutoChannel, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = gap
+        })
+
+        AlertDialog.Builder(this)
+            .setTitle("Настройки")
+            .setView(box)
+            .setPositiveButton("Закрыть", null)
+            .show()
+    }
+
+    private fun showTimezoneDialog(onSelected: ((String) -> Unit)? = null) {
         val zones = arrayOf("Europe/Moscow", "Europe/Samara", "Asia/Yekaterinburg", "Asia/Novosibirsk", "UTC")
         AlertDialog.Builder(this)
             .setTitle("Часовой пояс")
             .setItems(zones) { _, which ->
-                storage.setTimeZoneId(zones[which])
+                val zone = zones[which]
+                storage.setTimeZoneId(zone)
                 updateClock()
+                if (isFullscreenPlayer && allChannels.isNotEmpty()) {
+                    updateOverlayEpg(allChannels[currentIndex.mod(allChannels.size)])
+                }
+                onSelected?.invoke(zone)
             }
             .show()
     }
@@ -1778,7 +1915,7 @@ class MainActivity : AppCompatActivity() {
         val res = if (vf != null && vf.width > 0) "${vf.width}x${vf.height}" else "Авто"
 
         AlertDialog.Builder(this)
-            .setTitle("О приложении VeuxPlayer")
+            .setTitle("О приложении")
             .setMessage("Пакет: $packageName\nРазрешение потока: $res")
             .setPositiveButton("Проверить обновления") { _, _ ->
                 checkForUpdates(showNoUpdateDialog = true)
@@ -1864,10 +2001,12 @@ class MainActivity : AppCompatActivity() {
         }
         val infoTv = TextView(this).apply {
             text = "Установлена актуальная версия (код $currentCode)."
+            textSize = 15.4f
             setTextColor(Color.WHITE)
         }
         val switchView = SwitchCompat(this).apply {
             text = "Автопроверка обновлений"
+            textSize = 15.4f
             isChecked = storage.isAutoUpdateEnabled()
             setTextColor(Color.WHITE)
             setPadding(0, 24, 0, 0)
@@ -1903,11 +2042,13 @@ class MainActivity : AppCompatActivity() {
         }
         val versionTv = TextView(this).apply {
             text = "Версия приложения: ${info.versionName} (${info.versionCode})"
+            textSize = 16.5f
             setTypeface(null, Typeface.BOLD)
             setTextColor(Color.WHITE)
         }
         val switchView = SwitchCompat(this).apply {
             text = "Автопроверка обновлений"
+            textSize = 15.4f
             isChecked = storage.isAutoUpdateEnabled()
             setTextColor(Color.WHITE)
             setPadding(0, 12, 0, 16)
@@ -1917,6 +2058,7 @@ class MainActivity : AppCompatActivity() {
         }
         val changesTv = TextView(this).apply {
             text = changelogText
+            textSize = 14.3f
             setTextColor(Color.LTGRAY)
         }
         box.addView(versionTv)
@@ -1994,9 +2136,8 @@ class MainActivity : AppCompatActivity() {
             tvOverlayClock?.visibility = View.GONE
             return
         }
-        val fmt = SimpleDateFormat("HH:mm", Locale.getDefault()).apply {
-            timeZone = TimeZone.getTimeZone(storage.getTimeZoneId())
-        }
+        ensureFormatters()
+        val fmt = clockFmt ?: return
         val nowStr = fmt.format(Date())
         tvClock.visibility = View.VISIBLE
         tvClock.text = nowStr
@@ -2192,6 +2333,7 @@ class MainActivity : AppCompatActivity() {
         }
         clockHandler.removeCallbacks(clockRunnable)
         clockHandler.removeCallbacks(overlayHideRunnable)
+        clockHandler.removeCallbacks(reminderHideRunnable)
         clockHandler.removeCallbacks(digitCommitRunnable)
         clockHandler.removeCallbacks(reminderCheckRunnable)
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
