@@ -81,6 +81,27 @@ class AppStorage(context: Context) {
         prefs.edit().putString("timezone_id", zoneId).apply()
     }
 
+    fun isAutoStartApp(): Boolean =
+        prefs.getBoolean("auto_start_app", false)
+
+    fun setAutoStartApp(enabled: Boolean) {
+        prefs.edit().putBoolean("auto_start_app", enabled).apply()
+    }
+
+    fun isAutoStartChannel(): Boolean =
+        prefs.getBoolean("auto_start_channel", false)
+
+    fun setAutoStartChannel(enabled: Boolean) {
+        prefs.edit().putBoolean("auto_start_channel", enabled).apply()
+    }
+
+    fun getLastChannelIndex(): Int =
+        prefs.getInt("last_channel_index", 0)
+
+    fun setLastChannelIndex(index: Int) {
+        prefs.edit().putInt("last_channel_index", index.coerceAtLeast(0)).apply()
+    }
+
     fun getViewMode(): ViewMode {
         val raw = prefs.getString("view_mode", ViewMode.LIST.name) ?: ViewMode.LIST.name
         return try {
