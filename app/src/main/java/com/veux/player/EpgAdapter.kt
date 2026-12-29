@@ -55,13 +55,13 @@ class EpgAdapter(
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): RecyclerView.ViewHolder {
         val density = parent.resources.displayMetrics.density
         val padH = (12 * density).toInt()
-        val padV = (10 * density).toInt()
+        val padV = (11 * density).toInt()
 
         return if (viewType == 0) {
             val container = LinearLayout(parent.context).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER_VERTICAL
-                setPadding(padH, (14 * density).toInt(), padH, (6 * density).toInt())
+                setPadding(padH, (15 * density).toInt(), padH, (7 * density).toInt())
                 layoutParams = RecyclerView.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.WRAP_CONTENT
@@ -74,7 +74,7 @@ class EpgAdapter(
             val tvDay = TextView(parent.context).apply {
                 id = View.generateViewId()
                 setTextColor(0xFF93C5FD.toInt())
-                textSize = 13f
+                textSize = 14.3f
                 setPadding((8 * density).toInt(), 0, (8 * density).toInt(), 0)
             }
             val lineRight = View(parent.context).apply {
@@ -99,16 +99,16 @@ class EpgAdapter(
             }
             val tvTime = TextView(parent.context).apply {
                 setTextColor(0xFF9CA3AF.toInt())
-                textSize = 12f
+                textSize = 13.2f
             }
             val tvTitle = TextView(parent.context).apply {
                 setTextColor(0xFFFFFFFF.toInt())
-                textSize = 15f
+                textSize = 16.5f
                 setPadding(0, (2 * density).toInt(), 0, 0)
             }
             box.addView(tvTime)
             box.addView(tvTitle)
-            ProgramVH(box, tvTime, tvTitle)
+            ProgramVH(box, tvTime, tvTitle, onProgramClick)
         }
     }
 
@@ -120,9 +120,7 @@ class EpgAdapter(
                 val p = row.program
                 val start = timeFmt.format(Date(p.startMillis))
                 val end = timeFmt.format(Date(p.endMillis))
-                vh.tvTime.text = "$start — $end"
-                vh.tvTitle.text = p.title
-                vh.itemView.setOnClickListener { onProgramClick(p) }
+                vh.bind(p, "$start — $end")
             }
         }
     }
@@ -133,6 +131,21 @@ class EpgAdapter(
     private class ProgramVH(
         view: View,
         val tvTime: TextView,
-        val tvTitle: TextView
-    ) : RecyclerView.ViewHolder(view)
+        val tvTitle: TextView,
+        private val onProgramClick: (EpgProgram) -> Unit
+    ) : RecyclerView.ViewHolder(view) {
+        private var currentProgram: EpgProgram? = null
+
+        init {
+            view.setOnClickListener {
+                currentProgram?.let(onProgramClick)
+            }
+        }
+
+        fun bind(program: EpgProgram, rangeLabel: String) {
+            currentProgram = program
+            tvTime.text = rangeLabel
+            tvTitle.text = program.title
+        }
+    }
 }
