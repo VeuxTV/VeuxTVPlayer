@@ -23,7 +23,7 @@
             android:ellipsize="end"
             android:maxLines="1"
             android:textColor="#FFFFFF"
-            android:textSize="17sp"
+            android:textSize="18.7sp"
             android:textStyle="bold" />
 
         <TextView
@@ -37,7 +37,7 @@
             android:paddingBottom="4dp"
             android:text="Список каналов"
             android:textColor="#60A5FA"
-            android:textSize="13sp"
+            android:textSize="14.3sp"
             android:textStyle="bold" />
     </LinearLayout>
 
