@@ -22,6 +22,49 @@ import java.util.TimeZone
 import java.util.zip.GZIPInputStream
 import java.util.zip.ZipException
 
+sealed class EpgProgress {
+    data class Downloading(val percent: Int?, val downloadedBytes: Long) : EpgProgress()
+    data object Preparing : EpgProgress()
+    data class Parsing(val percent: Int, val parsedPrograms: Int) : EpgProgress()
+    data class Done(val channels: Int, val programs: Int) : EpgProgress()
+}
+
+private class CountingInputStream(
+    private val delegate: InputStream,
+    private val onBytesRead: (Long) -> Unit
+) : InputStream() {
+    var totalRead: Long = 0L
+        private set
+    private var lastReported: Long = 0L
+
+    override fun read(): Int {
+        val b = delegate.read()
+        if (b >= 0) {
+            totalRead += 1L
+            reportIfNeeded()
+        }
+        return b
+    }
+
+    override fun read(b: ByteArray, off: Int, len: Int): Int {
+        val n = delegate.read(b, off, len)
+        if (n > 0) {
+            totalRead += n.toLong()
+            reportIfNeeded()
+        }
+        return n
+    }
+
+    override fun close() = delegate.close()
+
+    private fun reportIfNeeded() {
+        if (totalRead - lastReported >= 64 * 1024L) {
+            lastReported = totalRead
+            onBytesRead(totalRead)
+        }
+    }
+}
+
 object EpgParser {
     private const val MAX_PROGRAMS_PER_CHANNEL = 160
     private const val LOW_RAM_MAX_PROGRAMS_PER_CHANNEL = 60
@@ -39,37 +82,49 @@ object EpgParser {
         context: Context,
         epgUrl: String,
         allowedChannelKeys: Set<String> = emptySet(),
-        isLowMemory: Boolean = false
+        isLowMemory: Boolean = false,
+        onProgress: (EpgProgress) -> Unit = {}
     ): Map<String, List<EpgProgram>> = withContext(Dispatchers.IO) {
         val epgDir = File(context.cacheDir, "epg").apply { mkdirs() }
         val tempDownload = File(epgDir, "epg_download.tmp")
         val xmlFile = File(epgDir, "epg_unpacked.xml")
 
         try {
-            downloadWithRetry(epgUrl, tempDownload)
+            downloadWithRetry(epgUrl, tempDownload, onProgress)
+            withContext(Dispatchers.Main) { onProgress(EpgProgress.Preparing) }
             unpackSmart(tempDownload, xmlFile, epgUrl)
             if (!xmlFile.exists() || xmlFile.length() == 0L) {
                 throw IOException("Не удалось подготовить файл EPG")
             }
-            parseXmlFile(
+            val parsed = parseXmlFile(
                 xmlFile = xmlFile,
                 allowedKeys = allowedChannelKeys,
                 futureWindowMs = if (isLowMemory) LOW_RAM_FUTURE_WINDOW_MS else FUTURE_WINDOW_MS,
-                maxPerChannel = if (isLowMemory) LOW_RAM_MAX_PROGRAMS_PER_CHANNEL else MAX_PROGRAMS_PER_CHANNEL
+                maxPerChannel = if (isLowMemory) LOW_RAM_MAX_PROGRAMS_PER_CHANNEL else MAX_PROGRAMS_PER_CHANNEL,
+                onProgress = onProgress
             )
+            val totalPrograms = parsed.values.sumOf { it.size }
+            withContext(Dispatchers.Main) {
+                onProgress(EpgProgress.Done(channels = parsed.size, programs = totalPrograms))
+            }
+            parsed
         } finally {
             if (tempDownload.exists()) tempDownload.delete()
             if (xmlFile.exists()) xmlFile.delete()
         }
     }
 
-    private suspend fun downloadWithRetry(epgUrl: String, target: File) {
+    private suspend fun downloadWithRetry(
+        epgUrl: String,
+        target: File,
+        onProgress: (EpgProgress) -> Unit
+    ) {
         var lastError: Exception? = null
         val delaysMs = listOf(0L, 1200L, 2500L)
         for ((attempt, waitMs) in delaysMs.withIndex()) {
             if (waitMs > 0L) delay(waitMs)
             try {
-                downloadToFile(epgUrl, target)
+                downloadToFile(epgUrl, target, onProgress)
                 return
             } catch (e: Exception) {
                 lastError = e
@@ -80,13 +135,17 @@ object EpgParser {
         throw lastError ?: IOException("Не удалось загрузить EPG")
     }
 
-    private fun downloadToFile(epgUrl: String, target: File) {
+    private fun downloadToFile(
+        epgUrl: String,
+        target: File,
+        onProgress: (EpgProgress) -> Unit
+    ) {
         val conn = (URL(epgUrl).openConnection() as HttpURLConnection).apply {
             connectTimeout = 20_000
             readTimeout = 60_000
             instanceFollowRedirects = true
             requestMethod = "GET"
-            setRequestProperty("Accept-Encoding", "gzip, identity")
+            setRequestProperty("Accept-Encoding", "identity")
             setRequestProperty("User-Agent", "VeuxPlayer/1.1")
         }
         try {
@@ -94,19 +153,28 @@ object EpgParser {
             if (code !in 200..299) {
                 throw IOException("HTTP $code при загрузке EPG")
             }
+            val contentLength = conn.contentLengthLong
             val rawStream = conn.inputStream
-            val input: InputStream = if (conn.contentEncoding.equals("gzip", ignoreCase = true)) {
-                GZIPInputStream(rawStream)
-            } else {
-                rawStream
-            }
-            input.use { src ->
+            var downloaded = 0L
+            var lastPercent = -1
+
+            rawStream.use { src ->
                 BufferedOutputStream(FileOutputStream(target), 32 * 1024).use { dst ->
                     val buf = ByteArray(32 * 1024)
                     while (true) {
                         val n = src.read(buf)
                         if (n <= 0) break
                         dst.write(buf, 0, n)
+                        downloaded += n.toLong()
+                        val pct = if (contentLength > 0L) {
+                            ((downloaded * 100L) / contentLength).toInt().coerceIn(0, 100)
+                        } else {
+                            null
+                        }
+                        if (pct == null || pct != lastPercent) {
+                            lastPercent = pct ?: -1
+                            onProgress(EpgProgress.Downloading(pct, downloaded))
+                        }
                     }
                     dst.flush()
                 }
@@ -131,12 +199,9 @@ object EpgParser {
                 )
                 return
             } catch (_: ZipException) {
+                if (isGzipMagic) throw IOException("Повреждённый GZIP архив EPG")
             } catch (_: IOException) {
-                if (!isGzipMagic) {
-                    copyStream(BufferedInputStream(FileInputStream(downloadFile), 32 * 1024), xmlFile)
-                    return
-                }
-                throw IOException("Ошибка распаковки GZIP EPG")
+                if (isGzipMagic) throw IOException("Ошибка распаковки GZIP EPG")
             }
         }
         copyStream(BufferedInputStream(FileInputStream(downloadFile), 32 * 1024), xmlFile)
@@ -168,11 +233,13 @@ object EpgParser {
         xmlFile: File,
         allowedKeys: Set<String>,
         futureWindowMs: Long,
-        maxPerChannel: Int
+        maxPerChannel: Int,
+        onProgress: (EpgProgress) -> Unit
     ): Map<String, List<EpgProgram>> {
         val now = System.currentTimeMillis()
         val minEnd = now - PAST_WINDOW_MS
         val maxStart = now + futureWindowMs
+        val totalBytes = xmlFile.length().coerceAtLeast(1L)
 
         val map = mutableMapOf<String, MutableList<EpgProgram>>()
         val parser = Xml.newPullParser()
@@ -181,7 +248,20 @@ object EpgParser {
         val fmtWithTz = newDateFormat("yyyyMMddHHmmss Z")
         val fmtPlain = newDateFormat("yyyyMMddHHmmss")
 
-        BufferedInputStream(FileInputStream(xmlFile), 32 * 1024).use { stream ->
+        var parsedCount = 0
+        var lastPct = -1
+
+        val counting = CountingInputStream(
+            BufferedInputStream(FileInputStream(xmlFile), 32 * 1024)
+        ) { readBytes ->
+            val pct = ((readBytes * 100L) / totalBytes).toInt().coerceIn(0, 100)
+            if (pct != lastPct) {
+                lastPct = pct
+                onProgress(EpgProgress.Parsing(pct, parsedCount))
+            }
+        }
+
+        counting.use { stream ->
             parser.setInput(stream, "UTF-8")
 
             var eventType = parser.eventType
@@ -237,6 +317,7 @@ object EpgParser {
                                             description = descBuilder?.toString()?.trim().orEmpty()
                                         )
                                     )
+                                    parsedCount++
                                 }
                             }
                             inProgramme = false
