@@ -4,6 +4,7 @@ import android.content.Context
 import android.os.Handler
 import android.os.Looper
 import android.util.Xml
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
@@ -136,6 +137,9 @@ object EpgParser {
             try {
                 downloadToFile(epgUrl, target, onProgress)
                 return
+            } catch (e: CancellationException) {
+                if (target.exists()) target.delete()
+                throw e
             } catch (e: Exception) {
                 lastError = e
                 if (target.exists()) target.delete()
