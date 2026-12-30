@@ -8,6 +8,7 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.recyclerview.widget.RecyclerView
+import coil.dispose
 import coil.load
 
 class ChannelAdapter(
@@ -109,6 +110,7 @@ class ChannelAdapter(
     ) : RecyclerView.ViewHolder(itemView) {
 
         fun bind(item: TvChannelItem, position: Int, isActive: Boolean) {
+            ivLogo.dispose()
             tvTitle.text = "${item.number}. ${item.name}"
             tvEpg.text = item.epgTitle ?: "Программа отсутствует"
 
@@ -154,6 +156,7 @@ class ChannelAdapter(
             itemView.setOnFocusChangeListener(null)
             itemView.setOnClickListener(null)
             itemView.setOnLongClickListener(null)
+            ivLogo.dispose()
             ivLogo.setImageDrawable(null)
         }
     }
