@@ -2,9 +2,11 @@ package com.veux.player
 
 import android.content.Context
 import android.net.Uri
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.io.File
 import java.io.OutputStream
@@ -25,6 +27,9 @@ class RecordingManager(private val context: Context) {
     var isRecording: Boolean = false
         private set
 
+    @Volatile
+    private var stoppedManually: Boolean = false
+
     var activeChannelName: String? = null
         private set
 
@@ -44,6 +49,7 @@ class RecordingManager(private val context: Context) {
         onFinished: (String) -> Unit
     ) {
         stopRecording()
+        stoppedManually = false
         isRecording = true
         activeChannelName = channel.name
 
@@ -82,7 +88,7 @@ class RecordingManager(private val context: Context) {
                 val buffer = ByteArray(16 * 1024)
                 connection.inputStream.use { input ->
                     output.use { out ->
-                        while (isRecording) {
+                        while (isActive && isRecording) {
                             val read = input.read(buffer)
                             if (read <= 0) break
                             out.write(buffer, 0, read)
@@ -99,11 +105,19 @@ class RecordingManager(private val context: Context) {
                     val mb = totalBytes / (1024.0 * 1024.0)
                     onFinished(String.format(Locale.US, "Запись сохранена (%.1f МБ)", mb))
                 }
+            } catch (_: CancellationException) {
+                if (totalBytes <= 0L) {
+                    cleanupEmptyUri(uri)
+                    onFinished("Запись не удалась: данные не получены (0.0 МБ)")
+                } else {
+                    val mb = totalBytes / (1024.0 * 1024.0)
+                    onFinished(String.format(Locale.US, "Запись остановлена (%.1f МБ)", mb))
+                }
             } catch (e: Exception) {
                 if (totalBytes <= 0L) {
                     cleanupEmptyUri(uri)
                 }
-                if (isRecording) {
+                if (!stoppedManually && isRecording) {
                     onFinished("Запись прервана: ${e.localizedMessage ?: "ошибка сети"}")
                 } else if (totalBytes <= 0L) {
                     onFinished("Запись не удалась: данные не получены (0.0 МБ)")
@@ -149,14 +163,19 @@ class RecordingManager(private val context: Context) {
     }
 
     fun stopRecording() {
+        stoppedManually = true
         isRecording = false
+        val conn = activeConnection
+        activeConnection = null
+        val currentJob = job
+        job = null
+        if (currentJob?.isActive == true) {
+            currentJob.cancel()
+        }
         try {
-            activeConnection?.disconnect()
+            conn?.disconnect()
         } catch (_: Exception) {
         }
-        activeConnection = null
-        job?.cancel()
-        job = null
     }
 
     private fun cleanupEmptyUri(uri: Uri) {
