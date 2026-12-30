@@ -8,6 +8,7 @@ import android.widget.ProgressBar
 import android.widget.TextView
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
+import coil.dispose
 import coil.load
 
 data class CategoryShelf(
@@ -144,6 +145,7 @@ class CategoryShelfAdapter(
             }
 
             fun bind(ch: TvChannel, num: Int, prog: EpgProgram?) {
+                ivLogo.dispose()
                 currentChannel = ch
                 tvTitle.text = "$num. ${ch.name}"
                 tvEpg.text = prog?.title ?: "Программа отсутствует"
@@ -167,6 +169,7 @@ class CategoryShelfAdapter(
 
             fun clear() {
                 currentChannel = null
+                ivLogo.dispose()
                 ivLogo.setImageDrawable(null)
             }
         }
