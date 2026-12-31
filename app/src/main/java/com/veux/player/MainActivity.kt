@@ -8,6 +8,7 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.PictureInPictureParams
+import android.content.ActivityNotFoundException
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
@@ -172,6 +173,7 @@ class MainActivity : AppCompatActivity() {
     private var activeDownloadId: Long = -1L
     private var pendingApkFile: File? = null
     private var isDownloadReceiverRegistered = false
+    private var timersActive = false
 
     private var cachedZoneId: String? = null
     private var clockFmt: SimpleDateFormat? = null
@@ -199,17 +201,24 @@ class MainActivity : AppCompatActivity() {
                     val statusIdx = cursor.getColumnIndex(DownloadManager.COLUMN_STATUS)
                     val status = if (statusIdx >= 0) cursor.getInt(statusIdx) else -1
                     if (status == DownloadManager.STATUS_SUCCESSFUL) {
+                        val fallbackFile = pendingApkFile
+                        if (fallbackFile != null && fallbackFile.exists()) {
+                            launchPackageInstaller(fallbackFile)
+                            return
+                        }
                         val uriIdx = cursor.getColumnIndex(DownloadManager.COLUMN_LOCAL_URI)
                         val uriStr = if (uriIdx >= 0) cursor.getString(uriIdx) else null
-                        val targetFile = uriStr?.let { Uri.parse(it).path }?.let { File(it) }
-                            ?: pendingApkFile
-                        if (targetFile != null && targetFile.exists()) {
-                            launchPackageInstaller(targetFile)
-                        } else {
-                            val localUri = dm.getUriForDownloadedFile(id)
-                            if (localUri != null) {
-                                launchInstallerForUri(localUri)
+                        val parsedUri = uriStr?.let { Uri.parse(it) }
+                        if (parsedUri?.scheme == "file") {
+                            val file = parsedUri.path?.let { File(it) }
+                            if (file != null && file.exists()) {
+                                launchPackageInstaller(file)
+                                return
                             }
+                        }
+                        val localUri = dm.getUriForDownloadedFile(id)
+                        if (localUri != null) {
+                            launchInstallerForUri(localUri)
                         }
                     } else {
                         Toast.makeText(
@@ -235,13 +244,17 @@ class MainActivity : AppCompatActivity() {
             if (isFullscreenPlayer && allChannels.isNotEmpty() && topOverlay.visibility == View.VISIBLE) {
                 updateOverlayEpg(allChannels[currentIndex.mod(allChannels.size)])
             }
-            clockHandler.postDelayed(this, 15_000L)
+            if (timersActive) {
+                clockHandler.postDelayed(this, 15_000L)
+            }
         }
     }
     private val reminderCheckRunnable = object : Runnable {
         override fun run() {
             checkDueReminders()
-            clockHandler.postDelayed(this, 10_000L)
+            if (timersActive) {
+                clockHandler.postDelayed(this, 10_000L)
+            }
         }
     }
 
@@ -338,8 +351,6 @@ class MainActivity : AppCompatActivity() {
 
         loadPlaylist()
         autoRefreshEpgIfNeeded()
-        clockHandler.post(clockRunnable)
-        clockHandler.postDelayed(reminderCheckRunnable, 10_000L)
 
         if (storage.isAutoUpdateEnabled()) {
             checkForUpdates(showNoUpdateDialog = false)
@@ -353,6 +364,21 @@ class MainActivity : AppCompatActivity() {
             pendingBootChannelOpen = true
             tryOpenBootChannelIfReady()
         }
+    }
+
+    private fun startBackgroundTimers() {
+        if (timersActive) return
+        timersActive = true
+        clockHandler.removeCallbacks(clockRunnable)
+        clockHandler.removeCallbacks(reminderCheckRunnable)
+        clockHandler.post(clockRunnable)
+        clockHandler.postDelayed(reminderCheckRunnable, 10_000L)
+    }
+
+    private fun stopBackgroundTimers() {
+        timersActive = false
+        clockHandler.removeCallbacks(clockRunnable)
+        clockHandler.removeCallbacks(reminderCheckRunnable)
     }
 
     private fun ensureFormatters() {
@@ -1359,6 +1385,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStop() {
         super.onStop()
+        stopBackgroundTimers()
         if (!isInPipMode() && ::player.isInitialized) {
             if (isFinishing) {
                 player.stop()
@@ -1371,6 +1398,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onStart() {
         super.onStart()
+        updateClock()
+        checkDueReminders()
+        startBackgroundTimers()
         if (isFullscreenPlayer && ::player.isInitialized && player.mediaItemCount > 0) {
             player.play()
         }
@@ -1388,12 +1418,11 @@ class MainActivity : AppCompatActivity() {
         for (k in keys) {
             val list = epgMap[k].orEmpty()
             if (list.isEmpty()) continue
-            val sorted = list.sortedBy { it.startMillis }
-            val currentIdx = sorted.indexOfFirst { now in it.startMillis..it.endMillis }
+            val currentIdx = list.indexOfFirst { now in it.startMillis..it.endMillis }
             if (currentIdx >= 0) {
-                return sorted[currentIdx] to sorted.getOrNull(currentIdx + 1)
+                return list[currentIdx] to list.getOrNull(currentIdx + 1)
             }
-            val upcoming = sorted.firstOrNull { it.startMillis > now }
+            val upcoming = list.firstOrNull { it.startMillis > now }
             if (upcoming != null) return null to upcoming
         }
         return null to null
@@ -2099,8 +2128,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun launchPackageInstaller(file: File) {
-        val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
-        launchInstallerForUri(uri)
+        try {
+            val uri = FileProvider.getUriForFile(this, "$packageName.fileprovider", file)
+            launchInstallerForUri(uri)
+        } catch (e: Exception) {
+            Toast.makeText(
+                this,
+                "Не удалось открыть установщик: ${e.localizedMessage ?: "ошибка файла"}",
+                Toast.LENGTH_LONG
+            ).show()
+        }
     }
 
     private fun launchInstallerForUri(uri: Uri) {
@@ -2109,7 +2146,17 @@ class MainActivity : AppCompatActivity() {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
-        startActivity(intent)
+        try {
+            startActivity(intent)
+        } catch (_: ActivityNotFoundException) {
+            Toast.makeText(this, "Установщик пакетов не найден", Toast.LENGTH_LONG).show()
+        } catch (e: SecurityException) {
+            Toast.makeText(
+                this,
+                "Нет разрешения на установку APK: ${e.localizedMessage ?: "доступ запрещён"}",
+                Toast.LENGTH_LONG
+            ).show()
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -2323,6 +2370,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        stopBackgroundTimers()
         recordingManager.stopRecording()
         if (isDownloadReceiverRegistered) {
             try {
@@ -2331,11 +2379,9 @@ class MainActivity : AppCompatActivity() {
             }
             isDownloadReceiverRegistered = false
         }
-        clockHandler.removeCallbacks(clockRunnable)
         clockHandler.removeCallbacks(overlayHideRunnable)
         clockHandler.removeCallbacks(reminderHideRunnable)
         clockHandler.removeCallbacks(digitCommitRunnable)
-        clockHandler.removeCallbacks(reminderCheckRunnable)
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         if (::player.isInitialized) {
             player.release()
