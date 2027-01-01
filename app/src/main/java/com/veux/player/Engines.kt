@@ -161,7 +161,7 @@ object VexCore {
             VexDeviceTier.STANDARD -> {
                 builder
                     .clearVideoSizeConstraints()
-                    .clearVideoFrameRateConstraints()
+                    .setMaxVideoFrameRate(Int.MAX_VALUE)
                     .setForceLowestBitrate(false)
             }
         }
