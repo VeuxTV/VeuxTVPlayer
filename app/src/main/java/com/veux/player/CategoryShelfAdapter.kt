@@ -76,7 +76,6 @@ class CategoryShelfAdapter(
             rvChannels.layoutManager =
                 LinearLayoutManager(view.context, LinearLayoutManager.HORIZONTAL, false)
             rvChannels.setRecycledViewPool(pool)
-            rvChannels.setHasFixedSize(true)
             rvChannels.itemAnimator = null
             rvChannels.adapter = cardAdapter
             btnList.setOnClickListener {
