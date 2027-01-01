@@ -3,11 +3,14 @@
   "versionCode": 24,
   "apkUrl": "https://github.com/VeuxTV/VeuxTVPlayer/releases/download/VexPlay/app-release.apk",
   "fixed": [
-    
+    "Исправлена ошибка компиляции Unresolved reference 'R' при сохранении applicationId com.veuxplayer.app",
+    "Устранён сбой lintVitalRelease (InvalidSetHasFixedSize в CategoryShelfAdapter)"
   ],
   "added": [
-   
+    "Подписанная релизная сборка assembleRelease в GitHub Actions с ключом veux-release.jks",
+    "Безопасная очистка временного хранилища ключей после сборки"
+  ],
   "other": [
-    
+    "Тег релиза в apkUrl указан как VexPlay — убедитесь, что он совпадает с именем релиза на GitHub"
   ]
 }
