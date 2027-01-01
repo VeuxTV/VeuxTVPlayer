@@ -159,7 +159,7 @@ class AppStorage(context: Context) {
     }
 
     companion object {
-        const val DEFAULT_EPG_URL = "https://iptvx.one/EPG_NOARCH"
+        const val DEFAULT_EPG_URL = "https://iptvx.one/epg/epg.xml.gz"
         const val DEFAULT_UPDATE_MANIFEST_URL =
             "https://raw.githubusercontent.com/VeuxTV/VeuxTVPlayer/refs/heads/main/update.json"
     }
