@@ -122,6 +122,20 @@ class AppStorage(context: Context) {
         prefs.edit().putBoolean("aspect_fill", fill).apply()
     }
 
+    fun isAutoAspectFillEnabled(): Boolean =
+        prefs.getBoolean("auto_aspect_fill", true)
+
+    fun setAutoAspectFillEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("auto_aspect_fill", enabled).apply()
+    }
+
+    fun getPlaylistAutoRefreshMinutes(): Int =
+        prefs.getInt("playlist_auto_refresh_minutes", 60).coerceIn(0, 1440)
+
+    fun setPlaylistAutoRefreshMinutes(minutes: Int) {
+        prefs.edit().putInt("playlist_auto_refresh_minutes", minutes.coerceIn(0, 1440)).apply()
+    }
+
     fun isPipEnabled(): Boolean =
         prefs.getBoolean("pip_enabled", true)
 
