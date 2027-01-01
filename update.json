@@ -1,19 +1,13 @@
 {
-  "versionName": "2.0.2",
-  "versionCode": 22,
-  "apkUrl": "https://github.com/VeuxTV/VeuxTVPlayer/releases/download/VexPlay/app-debug.apk",
+  "versionName": "2.0.4",
+  "versionCode": 24,
+  "apkUrl": "https://github.com/VeuxTV/VeuxTVPlayer/releases/download/VexPlay/app-release.apk",
   "fixed": [
-    "Проброс CancellationException при загрузке и ретраях EPG (без лишних задержек при отмене)",
-    "Корректная остановка записи PVR, проверка активности корутины и безопасная очистка пустых файлов",
-    "Отмена загрузок логотипов Coil при переиспользовании карточек в списках и полках категорий",
-    "Остановка фоновых таймеров часов и напоминаний EPG в onStop() с возобновлением в onStart()",
-    "Защита запуска установщика APK от ошибок отсутствия приложения или прав доступа"
+    
   ],
   "added": [
-    "Разделение статуса ручной остановки записи и сетевых сбоев в RecordingManager"
-  ],
+   
   "other": [
-    "Исправлена ошибка компиляции из-за дублирования MainActivity в CategoryShelfAdapter.kt",
-    "Убрана повторная сортировка списков EPG при поиске текущей и следующей передачи"
+    
   ]
 }
