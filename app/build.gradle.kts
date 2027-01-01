@@ -4,11 +4,11 @@ plugins {
 }
 
 android {
-    namespace = "com.veuxplayer.app"
+    namespace = "com.veux.player"
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "com.veuxplayer.app"
+        applicationId = "com.veux.player"
         minSdk = 21
         targetSdk = 35
         versionCode = 26
