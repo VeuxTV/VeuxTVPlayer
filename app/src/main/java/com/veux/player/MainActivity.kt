@@ -1,7 +1,6 @@
 package com.veux.player
 
 import android.Manifest
-import android.app.ActivityManager
 import android.app.AlertDialog
 import android.app.DownloadManager
 import android.app.NotificationChannel
@@ -54,9 +53,9 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
-import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.trackselection.DefaultTrackSelector
@@ -67,6 +66,8 @@ import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import coil.load
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
@@ -97,6 +98,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var trackSelector: DefaultTrackSelector
     private lateinit var player: ExoPlayer
     private lateinit var recordingManager: RecordingManager
+    private lateinit var vexProfile: VexDeviceProfile
+    private lateinit var potokPlay: PotokPlay
 
     private lateinit var catalogContainer: View
     private lateinit var playerContainer: View
@@ -106,6 +109,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var topOverlay: View
     private lateinit var phoneSwitchOverlay: View
     private lateinit var tvPlayerError: TextView
+    private var tvPotokStatus: TextView? = null
     private lateinit var ivOverlayLogo: ImageView
     private lateinit var tvOverlayTitle: TextView
     private lateinit var tvOverlayEpg: TextView
@@ -118,6 +122,7 @@ class MainActivity : AppCompatActivity() {
     private var tvReminderText: TextView? = null
     private var btnReminderSwitch: Button? = null
     private var btnRecord: Button? = null
+    private var btnPlaylistSwitch: Button? = null
     private lateinit var tvStatus: TextView
     private lateinit var tvClock: TextView
     private lateinit var btnViewMode: Button
@@ -159,6 +164,8 @@ class MainActivity : AppCompatActivity() {
     private var drawerOpenedAtMs = 0L
     private var skipDrawerActionUpOnce = false
     private var containerFallbackStageForUrl: Pair<String, Int>? = null
+    private val aspectUrlGuard = arrayOf<String?>(null)
+    private var playlistAutoRefreshJob: Job? = null
 
     private val epgReminderChannelId = "veux_epg_reminders"
     private var reminderNotificationSeq = 1000
@@ -266,36 +273,66 @@ class MainActivity : AppCompatActivity() {
         repository = TvRepository(cacheDir)
         recordingManager = RecordingManager(this)
 
+        vexProfile = VexCore.detectProfile(this)
+        isLowRamMode = vexProfile.isConstrained
+        VexCore.installCoilPolicy(this, vexProfile)
+
         pendingBootChannelOpen = intent?.getBooleanExtra(BootReceiver.EXTRA_AUTO_OPEN_CHANNEL, false) == true &&
             storage.isAutoStartChannel()
 
         createReminderNotificationChannel()
         requestNotificationPermissionIfNeeded()
 
-        val am = getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
-        isLowRamMode = am.isLowRamDevice
-
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(
-                if (isLowRamMode) 8_000 else 15_000,
-                if (isLowRamMode) 20_000 else 40_000,
-                1_500,
-                3_000
-            )
-            .setPrioritizeTimeOverSizeThresholds(true)
-            .build()
-
-        trackSelector = DefaultTrackSelector(this).apply {
-            parameters = buildUponParameters()
-                .setForceHighestSupportedBitrate(false)
-                .apply {
-                    if (isLowRamMode) {
-                        setMaxVideoSize(1280, 720)
-                    } else {
-                        clearVideoSizeConstraints()
+        potokPlay = PotokPlay(
+            scope = lifecycleScope,
+            maxAttempts = 5,
+            onStateChanged = { st ->
+                when (st) {
+                    is PotokState.Retrying -> {
+                        if (::tvPlayerError.isInitialized) tvPlayerError.visibility = View.GONE
+                        tvPotokStatus?.apply {
+                            visibility = View.VISIBLE
+                            text = "Перезапуск потока (${st.attempt}/${st.maxAttempts})..."
+                        }
+                    }
+                    is PotokState.Failed -> {
+                        tvPotokStatus?.visibility = View.GONE
+                        if (::tvPlayerError.isInitialized) {
+                            tvPlayerError.visibility = View.VISIBLE
+                            tvPlayerError.text = "Ошибка запуска канала после 5 попыток: ${st.reason}"
+                        }
+                    }
+                    PotokState.Idle -> {
+                        tvPotokStatus?.visibility = View.GONE
                     }
                 }
-                .build()
+            },
+            onRetryAttempt = {
+                val ch = allChannels.getOrNull(currentIndex) ?: return@PotokPlay
+                val retrySource = buildMediaSourceFactory(ch).createMediaSource(buildMediaItem(ch, stage = 0))
+                player.stop()
+                player.setMediaSource(retrySource)
+                player.prepare()
+                player.play()
+            },
+            onExhausted = { error ->
+                tvPotokStatus?.visibility = View.GONE
+                if (::tvPlayerError.isInitialized) {
+                    val causeName = error.cause?.javaClass?.simpleName
+                    tvPlayerError.visibility = View.VISIBLE
+                    tvPlayerError.text = if (causeName != null) {
+                        "Ошибка запуска канала: ${error.errorCodeName} ($causeName)"
+                    } else {
+                        "Ошибка запуска канала: ${error.errorCodeName}"
+                    }
+                }
+            }
+        )
+
+        val loadControl = VexCore.buildLoadControl(vexProfile)
+
+        trackSelector = DefaultTrackSelector(this).apply {
+            VexCore.applyTrackConstraints(this, vexProfile)
         }
 
         player = ExoPlayer.Builder(this)
@@ -324,7 +361,9 @@ class MainActivity : AppCompatActivity() {
                                 return
                             }
                         }
-                        if (::tvPlayerError.isInitialized) {
+                        if (ch != null) {
+                            potokPlay.onPlaybackError(ch.url, error)
+                        } else if (::tvPlayerError.isInitialized) {
                             val causeName = error.cause?.javaClass?.simpleName
                             tvPlayerError.visibility = View.VISIBLE
                             tvPlayerError.text = if (causeName != null) {
@@ -336,9 +375,28 @@ class MainActivity : AppCompatActivity() {
                     }
 
                     override fun onPlaybackStateChanged(playbackState: Int) {
-                        if (playbackState == Player.STATE_READY && ::tvPlayerError.isInitialized) {
-                            tvPlayerError.visibility = View.GONE
+                        if (playbackState == Player.STATE_READY) {
+                            potokPlay.onPlaybackReady()
+                            tvPotokStatus?.visibility = View.GONE
+                            if (::tvPlayerError.isInitialized) {
+                                tvPlayerError.visibility = View.GONE
+                            }
                         }
+                    }
+
+                    override fun onVideoSizeChanged(videoSize: VideoSize) {
+                        if (!::playerView.isInitialized) return
+                        if (!storage.isAutoAspectFillEnabled() && !storage.isFillAspectRatio()) return
+                        val url = allChannels.getOrNull(currentIndex)?.url.orEmpty()
+                        AspectRatioEngine.applyAutoFillIfNeeded(
+                            playerView = playerView,
+                            videoWidth = videoSize.width,
+                            videoHeight = videoSize.height,
+                            pixelWidthHeightRatio = videoSize.pixelWidthHeightRatio,
+                            manualFillEnabled = storage.isFillAspectRatio(),
+                            lastAppliedUrlHolder = aspectUrlGuard,
+                            currentUrl = url
+                        )
                     }
                 })
             }
@@ -379,6 +437,36 @@ class MainActivity : AppCompatActivity() {
         timersActive = false
         clockHandler.removeCallbacks(clockRunnable)
         clockHandler.removeCallbacks(reminderCheckRunnable)
+    }
+
+    private fun startPlaylistAutoRefreshLoop() {
+        playlistAutoRefreshJob?.cancel()
+        val intervalMin = storage.getPlaylistAutoRefreshMinutes()
+        if (intervalMin <= 0) return
+
+        playlistAutoRefreshJob = lifecycleScope.launch {
+            val delayMs = intervalMin * 60_000L
+            while (true) {
+                delay(delayMs)
+                if (isFinishing || isDestroyed) break
+                val list = storage.getPlaylists()
+                val active = list.firstOrNull { it.id == storage.getActivePlaylistId() } ?: continue
+                val reqHeaders = buildMap {
+                    active.userAgent?.takeIf { it.isNotBlank() }?.let { put("User-Agent", it) }
+                    active.referer?.takeIf { it.isNotBlank() }?.let { put("Referer", it) }
+                }
+                repository.loadPlaylist(active.url, reqHeaders).onSuccess { loaded ->
+                    if (loaded.channels.isNotEmpty() && !isFullscreenPlayer) {
+                        allChannels = loaded.channels
+                        activePlaylistUserAgent = loaded.userAgent ?: active.userAgent
+                        activePlaylistReferer = loaded.referer ?: active.referer
+                        rebuildCategoryIndex()
+                        syncDrawerAdapter()
+                        applyChannelFilter()
+                    }
+                }
+            }
+        }
     }
 
     private fun ensureFormatters() {
@@ -496,6 +584,7 @@ class MainActivity : AppCompatActivity() {
         topOverlay = findViewById(R.id.topOverlay)
         phoneSwitchOverlay = findViewById(R.id.phoneSwitchOverlay)
         tvPlayerError = findViewById(R.id.tvPlayerError)
+        tvPotokStatus = findViewById(R.id.tvPotokStatus)
         ivOverlayLogo = findViewById(R.id.ivOverlayLogo)
         tvOverlayTitle = findViewById(R.id.tvOverlayTitle)
         tvOverlayEpg = findViewById(R.id.tvOverlayEpg)
@@ -509,6 +598,7 @@ class MainActivity : AppCompatActivity() {
         tvReminderText = findViewById(resources.getIdentifier("tvReminderText", "id", packageName))
         btnReminderSwitch = findViewById(resources.getIdentifier("btnReminderSwitch", "id", packageName))
         btnRecord = findViewById(resources.getIdentifier("btnRecord", "id", packageName))
+        btnPlaylistSwitch = findViewById(R.id.btnPlaylistSwitch)
         tvStatus = findViewById(R.id.tvStatus)
         tvClock = findViewById(R.id.tvClock)
         btnViewMode = findViewById(R.id.btnViewMode)
@@ -526,8 +616,10 @@ class MainActivity : AppCompatActivity() {
         applyAspectRatioMode()
         updatePipButtonLabel()
         updateRecordButtonLabel()
+        updatePlaylistSwitcherVisibility()
 
         enableDpadFocus(btnViewMode)
+        btnPlaylistSwitch?.let { enableDpadFocus(it) }
         enableDpadFocus(findViewById(R.id.btnMenu))
         enableDpadFocus(findViewById(R.id.btnTabChannels))
         enableDpadFocus(findViewById(R.id.btnTabCategories))
@@ -547,8 +639,42 @@ class MainActivity : AppCompatActivity() {
         view.isFocusableInTouchMode = true
     }
 
+    private fun updatePlaylistSwitcherVisibility() {
+        val btn = btnPlaylistSwitch ?: return
+        val list = storage.getPlaylists()
+        val active = list.firstOrNull { it.id == storage.getActivePlaylistId() } ?: list.firstOrNull()
+        if (list.size <= 1 || active == null) {
+            btn.visibility = View.GONE
+            return
+        }
+        btn.visibility = View.VISIBLE
+        btn.text = active.name
+        btn.setOnClickListener { showQuickPlaylistSwitchDialog() }
+    }
+
+    private fun showQuickPlaylistSwitchDialog() {
+        val list = storage.getPlaylists()
+        if (list.size <= 1) return
+        val activeId = storage.getActivePlaylistId()
+        val currentIdx = list.indexOfFirst { it.id == activeId }.coerceAtLeast(0)
+        val labels = list.map { it.name }.toTypedArray()
+
+        AlertDialog.Builder(this)
+            .setTitle("Выбор плейлиста")
+            .setSingleChoiceItems(labels, currentIdx) { dialog, which ->
+                val chosen = list[which]
+                storage.setActivePlaylistId(chosen.id)
+                updatePlaylistSwitcherVisibility()
+                loadPlaylist()
+                dialog.dismiss()
+            }
+            .setNegativeButton("Закрыть", null)
+            .show()
+    }
+
     private fun applyAspectRatioMode() {
         val fill = storage.isFillAspectRatio()
+        aspectUrlGuard[0] = null
         playerView.resizeMode = if (fill) {
             AspectRatioFrameLayout.RESIZE_MODE_FILL
         } else {
@@ -663,7 +789,7 @@ class MainActivity : AppCompatActivity() {
         recyclerChannels.adapter = adapter
         recyclerChannels.itemAnimator = null
         recyclerChannels.setHasFixedSize(true)
-        recyclerChannels.setItemViewCacheSize(if (isLowRamMode) 8 else 16)
+        recyclerChannels.setItemViewCacheSize(vexProfile.recyclerCacheSize)
         applyLayoutManager()
     }
 
@@ -844,6 +970,7 @@ class MainActivity : AppCompatActivity() {
     private fun loadPlaylist() {
         val list = storage.getPlaylists()
         val active = list.firstOrNull { it.id == storage.getActivePlaylistId() } ?: list.firstOrNull()
+        updatePlaylistSwitcherVisibility()
         if (active == null) {
             tvStatus.text = "Добавьте плейлист в меню"
             return
@@ -864,6 +991,7 @@ class MainActivity : AppCompatActivity() {
                     rebuildCategoryIndex()
                     syncDrawerAdapter()
                     applyChannelFilter()
+                    updatePlaylistSwitcherVisibility()
                     tryOpenBootChannelIfReady()
                 }
                 .onFailure { e ->
@@ -899,7 +1027,7 @@ class MainActivity : AppCompatActivity() {
                     context = applicationContext,
                     epgUrl = url,
                     allowedChannelKeys = allowedKeys,
-                    isLowMemory = isLowRamMode,
+                    isLowMemory = vexProfile.isConstrained,
                     onProgress = { progress ->
                         if (isFinishing || isDestroyed) return@loadEpg
                         tvStatus.text = when (progress) {
@@ -991,6 +1119,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun exitFullscreenToList() {
+        potokPlay.cancel()
+        tvPotokStatus?.visibility = View.GONE
         isFullscreenPlayer = false
         isTvDrawerOpen = false
         drawerLongPressConsumed = false
@@ -1128,17 +1258,11 @@ class MainActivity : AppCompatActivity() {
         storage.setLastChannelIndex(currentIndex)
         val ch = allChannels[currentIndex]
         tvPlayerError.visibility = View.GONE
+        tvPotokStatus?.visibility = View.GONE
+        aspectUrlGuard[0] = null
 
-        trackSelector.parameters = trackSelector.buildUponParameters()
-            .apply {
-                if (isLowRamMode) {
-                    setMaxVideoSize(1280, 720)
-                } else {
-                    clearVideoSizeConstraints()
-                }
-            }
-            .setForceHighestSupportedBitrate(false)
-            .build()
+        VexCore.applyTrackConstraints(trackSelector, vexProfile)
+        potokPlay.onChannelStarted(ch.url)
 
         playerView.animate().cancel()
         playerView.translationX = 0f
@@ -1386,6 +1510,9 @@ class MainActivity : AppCompatActivity() {
     override fun onStop() {
         super.onStop()
         stopBackgroundTimers()
+        playlistAutoRefreshJob?.cancel()
+        playlistAutoRefreshJob = null
+        potokPlay.cancel()
         if (!isInPipMode() && ::player.isInitialized) {
             if (isFinishing) {
                 player.stop()
@@ -1401,6 +1528,7 @@ class MainActivity : AppCompatActivity() {
         updateClock()
         checkDueReminders()
         startBackgroundTimers()
+        startPlaylistAutoRefreshLoop()
         if (isFullscreenPlayer && ::player.isInitialized && player.mediaItemCount > 0) {
             player.play()
         }
@@ -1539,7 +1667,7 @@ class MainActivity : AppCompatActivity() {
 
         val audioSummary = if (audioTracks.isEmpty()) "Русский / по умолчанию" else audioTracks.joinToString("; ")
         val subtitleSummary = if (subtitleTracks.isEmpty()) "Отключены" else subtitleTracks.joinToString("; ")
-        val modeLabel = if (isLowRamMode) "Лёгкий (<=720p)" else "Стандартный"
+        val modeLabel = "VexCore: ${vexProfile.tier.name} (${vexProfile.totalRamMb} МБ ОЗУ)"
 
         val message = buildString {
             appendLine("Режим: $modeLabel")
@@ -1748,6 +1876,7 @@ class MainActivity : AppCompatActivity() {
             .setTitle("Плейлисты")
             .setItems(names) { _, which ->
                 storage.setActivePlaylistId(list[which].id)
+                updatePlaylistSwitcherVisibility()
                 loadPlaylist()
             }
             .setPositiveButton("Добавить") { _, _ -> showAddPlaylistDialog() }
@@ -1757,6 +1886,7 @@ class MainActivity : AppCompatActivity() {
                 val updated = list.filterNot { it.id == activeId }
                 storage.savePlaylists(updated)
                 storage.setActivePlaylistId(updated.firstOrNull()?.id.orEmpty())
+                updatePlaylistSwitcherVisibility()
                 loadPlaylist()
             }
             .show()
@@ -1805,6 +1935,7 @@ class MainActivity : AppCompatActivity() {
                 )
                 val updatedList = storage.getPlaylists().map { if (it.id == entry.id) updatedEntry else it }
                 storage.savePlaylists(updatedList)
+                updatePlaylistSwitcherVisibility()
                 if (storage.getActivePlaylistId() == entry.id) {
                     loadPlaylist()
                 } else {
@@ -1835,6 +1966,7 @@ class MainActivity : AppCompatActivity() {
                     val updated = storage.getPlaylists() + entry
                     storage.savePlaylists(updated)
                     storage.setActivePlaylistId(entry.id)
+                    updatePlaylistSwitcherVisibility()
                     loadPlaylist()
                 }
             }
@@ -1880,6 +2012,33 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
+        val swAutoAspect = SwitchCompat(this).apply {
+            text = "Авто-масштабирование квадратных каналов (4:3)"
+            textSize = 15.4f
+            isChecked = storage.isAutoAspectFillEnabled()
+            setTextColor(Color.WHITE)
+            setOnCheckedChangeListener { _, checked ->
+                storage.setAutoAspectFillEnabled(checked)
+                aspectUrlGuard[0] = null
+            }
+        }
+
+        val btnAutoRefresh = Button(this).apply {
+            val mins = storage.getPlaylistAutoRefreshMinutes()
+            text = if (mins <= 0) "Автообновление плейлиста: выкл" else "Автообновление плейлиста: $mins мин"
+            textSize = 14.3f
+            setOnClickListener {
+                showPlaylistRefreshIntervalDialog { selectedMin ->
+                    text = if (selectedMin <= 0) {
+                        "Автообновление плейлиста: выкл"
+                    } else {
+                        "Автообновление плейлиста: $selectedMin мин"
+                    }
+                    startPlaylistAutoRefreshLoop()
+                }
+            }
+        }
+
         val swAutoChannel = SwitchCompat(this).apply {
             text = "Автозапуск текущего канала в экран просмотра (ТВ)"
             textSize = 15.4f
@@ -1911,6 +2070,11 @@ class MainActivity : AppCompatActivity() {
             topMargin = gap
             bottomMargin = gap
         })
+        box.addView(swAutoAspect)
+        box.addView(btnAutoRefresh, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            topMargin = gap
+            bottomMargin = gap
+        })
         box.addView(swAutoApp)
         box.addView(swAutoChannel, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
             topMargin = gap
@@ -1920,6 +2084,19 @@ class MainActivity : AppCompatActivity() {
             .setTitle("Настройки")
             .setView(box)
             .setPositiveButton("Закрыть", null)
+            .show()
+    }
+
+    private fun showPlaylistRefreshIntervalDialog(onSelected: (Int) -> Unit) {
+        val values = intArrayOf(0, 15, 30, 60, 180, 360)
+        val labels = arrayOf("Выключено", "15 минут", "30 минут", "1 час", "3 часа", "6 часов")
+        AlertDialog.Builder(this)
+            .setTitle("Автообновление плейлиста")
+            .setItems(labels) { _, which ->
+                val minutes = values[which]
+                storage.setPlaylistAutoRefreshMinutes(minutes)
+                onSelected(minutes)
+            }
             .show()
     }
 
@@ -1945,7 +2122,11 @@ class MainActivity : AppCompatActivity() {
 
         AlertDialog.Builder(this)
             .setTitle("О приложении")
-            .setMessage("Пакет: $packageName\nРазрешение потока: $res")
+            .setMessage(
+                "Пакет: $packageName\n" +
+                    "Разрешение потока: $res\n" +
+                    "VexCore: ${vexProfile.tier.name} (${vexProfile.totalRamMb} МБ ОЗУ, ${vexProfile.cpuCores} ядер)"
+            )
             .setPositiveButton("Проверить обновления") { _, _ ->
                 checkForUpdates(showNoUpdateDialog = true)
             }
@@ -2371,6 +2552,8 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         stopBackgroundTimers()
+        playlistAutoRefreshJob?.cancel()
+        potokPlay.cancel()
         recordingManager.stopRecording()
         if (isDownloadReceiverRegistered) {
             try {
